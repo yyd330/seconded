@@ -29,6 +29,13 @@ checkbox action items — and regenerate with another template anytime, no re-tr
 - **Summary (pluggable):** any **OpenAI-compatible local API** (LM Studio, llama.cpp,
   vLLM, Strata, Ollama's `/v1`, ...). Written in the dominant spoken language
   (20+ languages; see *Languages* below).
+- **Live translation (optional):** press **🌐 Start translating** during a live
+  session and each finished transcript block is translated to the language *you*
+  pick (19 targets; spoken language auto-detected or set manually) on the same
+  local LLM backend — no cloud. Every participant translates on their own device;
+  an optional **voice** toggle reads translations aloud with your browser's
+  offline speech synthesis. Finished meetings can also be translated in full
+  from their session view.
 
 ## Platform & browser support
 | | Mic capture | System audio (meeting sound) | Upload files |
@@ -268,10 +275,9 @@ token, prefer tunneling (WireGuard, Tailscale) over port-forwarding to the inter
 The self-signed root CA is generated per-install and never leaves your machine.
 
 ## License
-Seconded is licensed under the **GNU Affero General Public License v3.0**
-(see [LICENSE](LICENSE)). You are free to use, study, modify, and distribute
-Seconded — including commercially — as long as you keep it open: any modified
-version, including one offered as a network service, must be published under
-the same license with its source available and the original copyright notice
-intact. The bundled `samples/*.wav` files are synthetic (text-to-speech) audio
+Seconded is licensed under the **MIT License** (see [LICENSE](LICENSE)).
+You are free to use, copy, modify, merge, publish, distribute, sublicense,
+and/or sell copies of the Software — including commercially — as long as the
+original copyright notice and this permission notice stay included.
+The bundled `samples/*.wav` files are synthetic (text-to-speech) audio
 generated for this repository and are distributed under the same terms.

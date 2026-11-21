@@ -1,21 +1,25 @@
 /*
- * Seconded — local meeting transcription & summarization
- * Copyright (C) 2026 Seconded contributors
- *
- * This program is free software: you can redistribute it and/or modify it under
- * the terms of the GNU Affero General Public License as published by the Free
- * Software Foundation, either version 3 of the License, or (at your option) any
- * later version.
- *
- * This program is distributed in the hope that it will be useful, but WITHOUT
- * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS
- * FOR A PARTICULAR PURPOSE. See the GNU Affero General Public License for more
- * details.
- *
- * You should have received a copy of the GNU Affero General Public License
- * along with this program. If not, see <https://www.gnu.org/licenses/>.
- */
+Seconded — local meeting transcription & summarization
+Copyright (C) 2026 Seconded contributors
 
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+ */
 const $ = s => document.querySelector(s);
 const T = (k, v) => I18N.T(k, v);
 
@@ -28,6 +32,8 @@ function connect(){
     if (/regenerated/i.test(d.msg||'')){ onRegenDone(); $('#regen-note').textContent=T('regen_done'); } });
   es.addEventListener('live',   e => { $('#livetext').textContent = JSON.parse(e.data).text; });
   es.addEventListener('final',  e => renderFinal(JSON.parse(e.data)));
+  es.addEventListener('translation',     e => onTranslationEvent(JSON.parse(e.data)));
+  es.addEventListener('translation_off', e => onTranslationOff(JSON.parse(e.data)));
   es.onerror = () => {};
 }
 
@@ -97,6 +103,153 @@ async function saveSettings(){
   try { localStorage.setItem('ma_settings',
     JSON.stringify({template: $('#tplsel').value})); } catch(e){}
   await api('/api/settings', {template: $('#tplsel').value});
+}
+
+// ---------- live translation ----------
+// per-device setting: each participant picks their own target language.
+// The server keeps the live config (broadcast to everyone's SSE); localStorage
+// only remembers THIS device's choice for the next session.
+const transState = { cfg: null, targets: [], available: true, voice: false, seen: new Set() };
+
+function transVoicePref(){ try { return localStorage.getItem('ma_trans_voice') === '1'; } catch(e){ return false; } }
+
+function fillTransSelectors(){
+  const srcSel = $('#trans-source'), tgtSel = $('#trans-target');
+  const prevSrc = srcSel.value, prevTgt = tgtSel.value;
+  srcSel.replaceChildren(); tgtSel.replaceChildren();
+  const auto = document.createElement('option');
+  auto.value = 'auto'; auto.textContent = T('trans_auto'); srcSel.appendChild(auto);
+  for (const t of transState.targets){
+    const o1 = document.createElement('option');
+    o1.value = t.id; o1.textContent = I18N.Ttrans(t.id, t.name); srcSel.appendChild(o1);
+    const o2 = document.createElement('option');
+    o2.value = t.id; o2.textContent = I18N.Ttrans(t.id, t.name); tgtSel.appendChild(o2);
+  }
+  srcSel.value = prevSrc || 'auto';
+  tgtSel.value = prevTgt || transDefaultTarget();
+}
+
+// sensible default target: the user's UI language when it's a translation
+// target (UI English -> Spanish), else the first target (Chinese).
+function transDefaultTarget(){
+  const ui = I18N.lang === 'zh-TW' ? 'zh-TW' : I18N.lang;
+  const ids = transState.targets.map(t => t.id);
+  if (ui === 'en') return ids.includes('es') ? 'es' : ids[0];
+  if (ids.includes(ui)) return ui;
+  return ui.startsWith('zh') ? (ids.includes('zh') ? 'zh' : ids[0]) : ids[0];
+}
+
+async function loadTranslation(){
+  try {
+    const d = await (await fetch('/api/translate')).json();
+    transState.targets = d.targets || [];
+    transState.available = d.available !== false;
+    fillTransSelectors();
+    try { transState.saved = JSON.parse(localStorage.getItem('ma_trans') || 'null'); } catch(e){ transState.saved = null; }
+    if (d.enabled && d.config){
+      transState.cfg = {enabled: true, ...d.config};
+      if (transState.targets.some(t => t.id === d.config.target)) $('#trans-target').value = d.config.target;
+      $('#trans-source').value = d.config.source || 'auto';
+      transState.seen = new Set();
+      showTransUI(true);
+    } else if (transState.saved && transState.saved.target &&
+               transState.targets.some(t => t.id === transState.saved.target)){
+      // remember this device's choice for language (not the on/off switch —
+      // translation must never start by itself)
+      $('#trans-target').value = transState.saved.target;
+      $('#trans-source').value = transState.saved.source || 'auto';
+      paintTransUI(false);
+    }
+    if ($('#translines').children.length) showTransUI(!!transState.cfg);
+  } catch(e){}
+}
+
+async function toggleTranslation(){
+  if (!transState.cfg){
+    const target = $('#trans-target').value, source = $('#trans-source').value;
+    const r = await fetch('/api/translate', {method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({enabled: true, source, target})});
+    const d = await r.json().catch(()=>({}));
+    if (!r.ok){ setStatus(T('trans_failed') + (d.error || r.status)); return; }
+    transState.cfg = {enabled: true, source, target};
+    transState.seen = new Set();
+    try { localStorage.setItem('ma_trans', JSON.stringify({source, target})); } catch(e){}
+    transState.saved = {source, target};
+    showTransUI(true);
+  } else {
+    await api('/api/translate', {enabled: false});
+    transState.cfg = null;
+    showTransUI(false);
+    stopTransVoice();
+  }
+  saveSettings();
+}
+
+function showTransUI(on){
+  const box = $('#translines');
+  box.style.display = on ? '' : 'none';
+  if (on && !box.children.length){
+    box.innerHTML = `<div class="empty" style="padding:24px 0;font-size:13px">${escapeHtml(T('trans_hint_after'))}</div>`;
+  }
+  paintTransUI(on);
+}
+
+function paintTransUI(on){
+  $('#trans-btn').textContent = on ? T('trans_btn_stop') : T('trans_btn_start');
+  const hint = $('#trans-hint');
+  if (on){
+    const t = transState.targets.find(x => x.id === transState.cfg.target);
+    hint.textContent = T('trans_hint_live', {lang: I18N.Ttrans(transState.cfg.target, t ? t.name : transState.cfg.target)});
+  } else {
+    hint.textContent = T('trans_hint_off');
+  }
+  // optional spoken translation — only meaningful while translating
+  const vb = $('#trans-voice-btn');
+  vb.style.display = on ? '' : 'none';
+  vb.textContent = transState.voice ? T('trans_voice_on') : T('trans_voice_off');
+}
+
+function onTranslationEvent(d){
+  if (!transState.cfg || !d.text) return;
+  if (transState.seen.has(d.t)) return;   // SSE replay on reconnect: no duplicates
+  transState.seen.add(d.t);
+  const box = $('#translines');
+  const empty = box.querySelector('.empty'); if (empty) empty.remove();
+  const div = document.createElement('div'); div.className = 'line';
+  div.innerHTML = `<div class="who" style="color:var(--accent2)">${escapeHtml(T('trans_heading'))}</div>
+    <div class="txt"><span class="ts">${fmt(d.t)}</span>${escapeHtml(d.text)}</div>`;
+  box.appendChild(div);
+  box.scrollTop = box.scrollHeight;
+  if (transState.voice) speakTranslation(d.text, d.target);
+}
+
+function onTranslationOff(d){
+  if (transState.cfg){ transState.cfg = null; showTransUI(false); stopTransVoice(); }
+  setStatus(d.reason === 'errors' ? T('trans_off_errors') : T('trans_off_backend') + (d.reason || ''));
+}
+
+// ---------- spoken translation (browser speechSynthesis, fully local) ----------
+function transVoiceLang(target){ return target === 'zh-TW' ? 'zh-TW' : (target === 'zh' ? 'zh-CN' : target); }
+
+function speakTranslation(text, target){
+  if (!('speechSynthesis' in window)) return;
+  const u = new SpeechSynthesisUtterance(text);
+  u.lang = transVoiceLang(target);
+  const v = speechSynthesis.getVoices().find(v => v.lang && v.lang.toLowerCase().startsWith(u.lang.toLowerCase().slice(0,2)));
+  if (v) u.voice = v;
+  speechSynthesis.speak(u);
+}
+
+function toggleTransVoice(){
+  transState.voice = !transState.voice;
+  try { localStorage.setItem('ma_trans_voice', transState.voice ? '1' : '0'); } catch(e){}
+  if (!transState.voice) stopTransVoice();
+  else if ('speechSynthesis' in window) speechSynthesis.getVoices();  // warm voice list
+  paintTransUI(true);
+}
+
+function stopTransVoice(){
+  if ('speechSynthesis' in window) speechSynthesis.cancel();
 }
 
 // ---------- sidebar: session list ----------
@@ -188,6 +341,9 @@ async function viewSession(dir, name){
      </span>`);
 
   const t = d.timings || {}, mods = d.models || {};
+  // keep transcript text for the translate button; remove any old translation
+  window._mTranscript = (d.segments || []).map(sg => `Speaker ${sg.speaker+1}: ${sg.text}`).join('\n');
+  $('#m-trans-out') && $('#m-trans-out').remove();
   const bits = [];
   if(t.transcription_s) bits.push(T('t_transcription', {d: fmtDur(t.transcription_s)}));
   if(t.diarization_s)   bits.push(T('t_diarization',   {d: fmtDur(t.diarization_s)}));
@@ -209,6 +365,17 @@ async function viewSession(dir, name){
       <div class="md">${mdToHtml(d.summary)}</div>`;
   }
   $('#m-body').innerHTML = html || `<div class="empty">${escapeHtml(T('no_transcript_data'))}</div>`;
+  if (transState.available && d.segments && d.segments.length && transState.targets.length){
+    const ids = transState.targets.map(t => t.id);
+    const dflt = ids.includes($('#trans-target') && $('#trans-target').value) ? $('#trans-target').value : transDefaultTarget();
+    const opts = transState.targets.map(x =>
+      `<option value="${x.id}" ${x.id===dflt?'selected':''}>${escapeHtml(I18N.Ttrans(x.id, x.name))}</option>`).join('');
+    $('#m-body').insertAdjacentHTML('beforeend',
+      `<div style="display:flex;gap:8px;align-items:center;margin-top:18px">
+         <select id="m-trans-sel" style="padding:8px;border-radius:8px;border:1px solid var(--line);background:var(--panel2);color:var(--fg);font-size:12.5px">${opts}</select>
+         <button id="m-trans-btn" onclick="translateFullTranscript('${jsq(dir)}')">${escapeHtml(T('trans_full_btn'))}</button>
+       </div><div id="m-trans-out"></div>`);
+  }
   const m = $('#modal');
   if (!m.open) m.showModal();
 }
@@ -270,6 +437,32 @@ function onRegenDone(){
   viewSession(dir, '');
 }
 function closeModal(){ const m = $('#modal'); if (m.open) m.close(); }
+
+// ---------- translate a finished session's transcript (modal) ----------
+async function translateFullTranscript(dir){
+  const btn = $('#m-trans-btn'), out = $('#m-trans-out'), sel = $('#m-trans-sel');
+  if (!btn || !out) return;
+  const target = sel ? sel.value : transDefaultTarget();
+  btn.disabled = true;
+  const orig = btn.textContent;
+  btn.textContent = T('trans_full_busy');
+  // transcript text without timestamps/speaker prefixes except speaker tag
+  let text = (window._mTranscript || '').slice(0, 24000);
+  const truncated = (window._mTranscript || '').length > 24000;
+  try {
+    const r = await fetch('/api/translate/text', {method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({text, target, source: 'auto'})});
+    const d = await r.json().catch(()=>({}));
+    if (!r.ok) throw new Error(d.error || r.status);
+    out.innerHTML = `<h2 style="margin-top:24px;font-size:13px;text-transform:uppercase;letter-spacing:1.2px;color:var(--dim)">${escapeHtml(T('trans_heading'))}</h2>` +
+      (truncated ? `<div style="font-size:12px;color:var(--amber);margin-bottom:8px">${escapeHtml(T('trans_full_truncated'))}</div>` : '') +
+      `<div class="md" style="white-space:pre-wrap">${escapeHtml(d.translated || '')}</div>`;
+  } catch(e){
+    out.innerHTML = `<div style="color:var(--red);font-size:13px;margin-top:10px">${escapeHtml(T('trans_full_failed') + e.message)}</div>`;
+  } finally {
+    btn.disabled = false; btn.textContent = orig;
+  }
+}
 
 // ---------- keyboard shortcuts ----------
 document.addEventListener('keydown', (ev) => {
@@ -547,6 +740,8 @@ function clearTranscriptUI(){
   $('#livetext').textContent='—';
   $('#dl-card').style.display='none';
   $('#collapse-btn').style.display='none';
+  const box = $('#translines');
+  if (box){ box.innerHTML = ''; if (!transState.cfg) box.style.display='none'; }
 }
 
 function toggleCollapse(){
@@ -611,5 +806,7 @@ listMicDevices();
 refreshPermBanner();
 loadSettings();
 loadSidebar();
+transState.voice = transVoicePref();
+loadTranslation();
 if (navigator.mediaDevices && navigator.mediaDevices.addEventListener)
   navigator.mediaDevices.addEventListener('devicechange', listMicDevices);

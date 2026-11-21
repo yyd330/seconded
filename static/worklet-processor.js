@@ -14,7 +14,7 @@
  * quantum.
  *
  * Copyright (C) 2026 Seconded contributors
- * SPDX-part: GNU AGPL v3+ (see LICENSE) — same terms as the rest of Seconded.
+ * SPDX-License-Identifier: MIT (see LICENSE) — same terms as the rest of Seconded.
  */
 const CHUNK = 4096;
 

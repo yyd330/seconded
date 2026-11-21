@@ -1,23 +1,25 @@
-<!DOCTYPE html>
 <!--
-  Seconded — local meeting transcription & summarization
-  Copyright (C) 2026 Seconded contributors
+Seconded — local meeting transcription & summarization
+Copyright (C) 2026 Seconded contributors
 
-  This program is free software: you can redistribute it and/or modify it under
-  the terms of the GNU Affero General Public License as published by the Free
-  Software Foundation, either version 3 of the License, or (at your option) any
-  later version.
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
 
-  This program is distributed in the hope that it will be useful, but WITHOUT
-  ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS
-  FOR A PARTICULAR PURPOSE. See the GNU Affero General Public License for more
-  details.
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
 
-  You should have received a copy of the GNU Affero General Public License
-  along with this program. If not, see <https://www.gnu.org/licenses/>.
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
 -->
-
-
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -260,6 +262,20 @@
           <div class="controls">
             <select id="tplsel" title="Summary template" data-i18n-title="tplsel_title"></select>
           </div>
+        </div>
+
+        <div class="card">
+          <h2 data-i18n="live_translate">Live translation</h2>
+          <div class="controls">
+            <select id="trans-source" title="Spoken language (auto-detect by default)" data-i18n-title="trans_source_title"></select>
+            <select id="trans-target" title="Translate to" data-i18n-title="trans_target_title"></select>
+            <button id="trans-btn" onclick="toggleTranslation()" data-i18n="trans_btn_start">🌐 Start translating</button>
+            <button class="ghost" id="trans-voice-btn" onclick="toggleTransVoice()" style="display:none"
+              data-i18n="trans_voice_off" data-i18n-title="trans_voice_title">🔇 Voice off</button>
+          </div>
+          <div id="trans-hint" class="hint" style="margin:10px 2px 0; font-size:12.5px; color:var(--dim)"
+            data-i18n="trans_hint_off">Translation runs during a live session on your summary backend (local LLM). Each participant can translate on their own device.</div>
+          <div id="translines" style="display:none; max-height:260px; overflow-y:auto; margin-top:12px; scrollbar-width:thin; scrollbar-color:var(--line) transparent"></div>
         </div>
 
         <div class="card" id="active-card">

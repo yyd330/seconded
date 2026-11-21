@@ -1,18 +1,23 @@
 # Seconded — local meeting transcription & summarization
 # Copyright (C) 2026 Seconded contributors
 #
-# This program is free software: you can redistribute it and/or modify it under
-# the terms of the GNU Affero General Public License as published by the Free
-# Software Foundation, either version 3 of the License, or (at your option) any
-# later version.
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
 #
-# This program is distributed in the hope that it will be useful, but WITHOUT
-# ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS
-# FOR A PARTICULAR PURPOSE. See the GNU Affero General Public License for more
-# details.
+# The above copyright notice and this permission notice shall be included in
+# all copies or substantial portions of the Software.
 #
-# You should have received a copy of the GNU Affero General Public License
-# along with this program. If not, see <https://www.gnu.org/licenses/>.
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+# THE SOFTWARE.
 
 """Seconded server.
 
@@ -66,6 +71,7 @@ from diarize import SpeakerSegment, assign_speakers, diarize
 import summarize as _summarize_mod
 from summarize import summarize, LMSTUDIO_TIMEOUT
 import report
+import translate as _translate_mod
 
 SR = 16000
 LIVE_WINDOW_S = 12      # rolling window for live subtitles (demo mode)
@@ -197,6 +203,11 @@ class Session:
         self.blocks_done = 0         # samples fully transcribed
         self.worker_done = threading.Event()
         self.worker_done.set()       # set = no worker pending; cleared on start
+        # live translation (per-session; enabled via /api/translate)
+        self.trans_config = None     # {"source": code|"auto", "target": code} | None
+        self.trans_done = 0          # samples whose transcript blocks were translated
+        self.trans_fail = 0          # consecutive translation failures
+        self.trans_thread = None     # running translator daemon (live mode only)  # type: ignore[var-annotated]
 
     def push(self, pcm_bytes: bytes):
         arr = np.frombuffer(pcm_bytes, dtype=np.int16).astype(np.float32) / 32768.0
@@ -254,6 +265,68 @@ def _transcribe_block(chunk: np.ndarray, sr: int):
     Returns (lang, text, items)."""
     lang, text, items = engine.transcribe_with_timestamps(chunk, sr)
     return lang or "", text or "", list(items or [])
+
+
+def translation_loop():
+    """Translate transcript blocks as they finish — one text request per
+    ~45 s block on the local summary backend. Stops when the session stops
+    being live or translation is turned off."""
+    last_err = 0.0
+    while session.status == "live" and session.trans_config:
+        cfg = session.trans_config
+        if session.trans_done >= session.blocks_done:
+            time.sleep(1.0)
+            continue
+        # oldest not-yet-translated block (trans_done = sample boundary)
+        idx = next((i for i, b in enumerate(session.transcript_blocks)
+                    if (b["start"] + 45.0) * SR > session.trans_done), None)
+        if idx is None:
+            time.sleep(1.0)
+            continue
+        blk = session.transcript_blocks[idx]
+        nxt = session.transcript_blocks[idx + 1] if idx + 1 < len(session.transcript_blocks) else None
+        session.trans_done = int((nxt["start"] if nxt else blk["start"] + 45.0) * SR)
+        text = (blk.get("text") or "").strip()
+        if not text:
+            continue
+        try:
+            out = _translate_mod.translate(text, source=cfg.get("source", "auto"),
+                                           target=cfg["target"])
+            if out is None:        # backend busy — retry this block a little later
+                session.trans_done = int(blk["start"] * SR)
+                time.sleep(4)
+                continue
+            session.trans_fail = 0
+            sse_broadcast("translation",
+                          {"text": out, "source_text": text,
+                           "t": round(blk["start"], 1),
+                           "target": cfg["target"], "lang": blk.get("lang") or ""})
+        except Exception as e:
+            session.trans_fail += 1
+            # retry the same block once the backend recovers
+            session.trans_done = int(blk["start"] * SR)
+            # rate-limit failure chatter; auto-disable after a string of failures
+            if time.time() - last_err > 30:
+                last_err = time.time()
+                sse_broadcast("status", {"msg": f"translation error: {e}"})
+            if session.trans_fail >= 5:
+                with session.lock:
+                    session.trans_config = None
+                sse_broadcast("translation_off",
+                              {"reason": "errors", "target": cfg["target"]})
+                return
+            time.sleep(5)
+
+
+def _restart_translation():
+    """(Re)start the translation daemon after the ASR worker (re)starts; the
+    worker exits with the session, and so must its translator."""
+    if not (session.trans_config and session.status == "live"):
+        return
+    if session.trans_thread and session.trans_thread.is_alive():
+        return
+    session.trans_thread = threading.Thread(target=translation_loop, daemon=True)
+    session.trans_thread.start()
 
 
 def worker_loop():
@@ -722,6 +795,7 @@ def start():
             if LIVE_MODE is not None or INCREMENTAL:
                 session.worker_done.clear()
                 threading.Thread(target=worker_loop, daemon=True).start()
+                _restart_translation()
         except Exception as e:
             log.exception("boot failed")
             session.status = "error"
@@ -798,6 +872,67 @@ def api_settings():
             session.summary_length = data["length"]
         return jsonify({"ok": True, "template": session.summary_template,
                         "length": session.summary_length})
+
+
+@app.route("/api/translate", methods=["GET", "POST"])
+def api_translate():
+    """Live translation: GET reads the config, POST sets it (or turns it off).
+
+    POST {"enabled": true, "source": "auto"|<code>, "target": <code>}
+    POST {"enabled": false}
+    Live translation runs during a live session only; for finished/history
+    sessions the UI calls /api/translate/text on the whole transcript instead.
+    """
+    global session
+    if request.method == "GET":
+        return jsonify({"enabled": bool(session.trans_config),
+                        "config": session.trans_config,
+                        "available": _translate_mod.is_available(),
+                        "targets": [{"id": k, "name": v}
+                                    for k, v in _translate_mod.TARGET_LANGUAGES.items()]})
+    data = request.get_json(silent=True) or {}
+    with session.lock:
+        if not data.get("enabled"):
+            session.trans_config = None
+            return jsonify({"ok": True, "enabled": False})
+        target = data.get("target")
+        if target not in _translate_mod.TARGET_LANGUAGES:
+            return jsonify({"error": f"unsupported target language: {target}"}), 400
+        if not _translate_mod.is_available():
+            return jsonify({"error": "no text backend configured for translation"}), 409
+        source = data.get("source") or "auto"
+        if source != "auto" and source not in _translate_mod.TARGET_LANGUAGES:
+            return jsonify({"error": f"unsupported source language: {source}"}), 400
+        if not session.trans_config or session.trans_config.get("target") != target:
+            session.trans_done = 0        # new target: re-translate from the top
+            session.trans_fail = 0
+        session.trans_config = {"source": source, "target": target}
+    _restart_translation()
+    return jsonify({"ok": True, "enabled": True, "config": session.trans_config})
+
+
+@app.route("/api/translate/text", methods=["POST"])
+def api_translate_text():
+    """One-off translation of arbitrary text (post-meeting full-transcript
+    view). Body: {text, source?, target}. Returns {translated}."""
+    data = request.get_json(silent=True) or {}
+    target = data.get("target")
+    if target not in _translate_mod.TARGET_LANGUAGES:
+        return jsonify({"error": f"unsupported target language: {target}"}), 400
+    text = str(data.get("text") or "")[:200000]
+    if not text.strip():
+        return jsonify({"translated": ""})
+    if not _translate_mod.is_available():
+        return jsonify({"error": "no text backend configured for translation"}), 409
+    try:
+        out = _translate_mod.translate(text, source=data.get("source") or "auto",
+                                       target=target)
+    except Exception as e:
+        log.exception("text translation failed")
+        return jsonify({"error": str(e)}), 502
+    if out is None:
+        return jsonify({"error": "translation backend busy — try again"}), 429
+    return jsonify({"translated": out})
 
 
 @app.route("/regenerate", methods=["POST"])

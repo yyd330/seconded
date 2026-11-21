@@ -1,21 +1,25 @@
 /*
- * Seconded — local meeting transcription & summarization
- * Copyright (C) 2026 Seconded contributors
- *
- * This program is free software: you can redistribute it and/or modify it under
- * the terms of the GNU Affero General Public License as published by the Free
- * Software Foundation, either version 3 of the License, or (at your option) any
- * later version.
- *
- * This program is distributed in the hope that it will be useful, but WITHOUT
- * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS
- * FOR A PARTICULAR PURPOSE. See the GNU Affero General Public License for more
- * details.
- *
- * You should have received a copy of the GNU Affero General Public License
- * along with this program. If not, see <https://www.gnu.org/licenses/>.
- */
+Seconded — local meeting transcription & summarization
+Copyright (C) 2026 Seconded contributors
 
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+ */
 /* UI translations: English, 简体中文, 繁體中文, Español.
  * The active language is stored in localStorage ('ma_lang'); with nothing
  * stored it follows the browser language. Switching reloads the page. */
@@ -135,6 +139,26 @@
       tpl_interview: "Interview (candidate, guest, user research)",
       tpl_retrospective: "Retrospective / review (what went well & what didn't)",
       tpl_default: "Standard (recommended)",
+      live_translate: "Live translation",
+      trans_source_title: "Spoken language (auto-detect by default)",
+      trans_target_title: "Translate to",
+      trans_btn_start: "\ud83c\udf10 Start translating",
+      trans_btn_stop: "\u23f9 Stop translation",
+      trans_voice_on: "\ud83d\udd0a Voice on",
+      trans_voice_off: "\ud83d\udd07 Voice off",
+      trans_voice_title: "Read translations aloud in your browser (offline speech synthesis)",
+      trans_hint_off: "Translation runs during a live session on your summary backend (local LLM). Each participant can translate on their own device.",
+      trans_hint_live: "translating \u2192 {lang} · starts with the next transcribed block (up to ~1 min latency per block)",
+      trans_hint_after: "translation starts when you begin a live session",
+      trans_off_errors: "⚠️ translation stopped after repeated backend errors",
+      trans_off_backend: "⚠\ufe0f translation failed: ",
+      trans_failed: "could not start translation: ",
+      trans_auto: "Spoken language: auto-detect",
+      trans_heading: "Translation",
+      trans_full_btn: "\ud83c\udf10 Translate transcript",
+      trans_full_busy: "translating transcript…",
+      trans_full_failed: "transcript translation failed: ",
+      trans_full_truncated: "⚠\ufe0f transcript too long — only the first part was translated.",
     },
     zh: {
       _name: "简体中文",
@@ -230,6 +254,26 @@
       upload_failed: "上传失败：",
       upload_failed_http: "上传失败：HTTP {code}",
       upload_network_error: "上传错误 — 网络问题",
+      live_translate: "实时翻译",
+      trans_source_title: "发言语种（默认自动识别）",
+      trans_target_title: "翻译目标语言",
+      trans_btn_start: "\ud83c\udf10 开始翻译",
+      trans_btn_stop: "⏹ 停止翻译",
+      trans_voice_on: "\ud83d\udd0a 开启朗读",
+      trans_voice_off: "\ud83d\udd07 关闭朗读",
+      trans_voice_title: "在浏览器中朗读译文（离线语音合成）",
+      trans_hint_off: "翻译在实况会议期间运行，使用本机摘要后端（本地 LLM）。每位参会者都可以在自己的设备上翻译。",
+      trans_hint_live: "正在翻译 → {lang} · 从下一个转写块开始（每块延迟约 1 分钟）",
+      trans_hint_after: "开始实况会议后即可翻译",
+      trans_off_errors: "⚠️ 后端连续报错，翻译已停止",
+      trans_off_backend: "⚠️ 翻译失败：",
+      trans_failed: "无法开启翻译：",
+      trans_auto: "发言语种：自动识别",
+      trans_heading: "翻译",
+      trans_full_btn: "\ud83c\udf10 翻译全文",
+      trans_full_busy: "正在翻译全文…",
+      trans_full_failed: "全文翻译失败：",
+      trans_full_truncated: "⚠️ 转写过长，仅翻译了前部分。",
       regenerating: "正在重新生成…",
       regenerating_banner: "正在重新生成 — 请查看状态栏…",
       final_ready: "最终字幕已完成 — 正在生成摘要…",
@@ -325,6 +369,26 @@
       mic_allowed: "麥克風已授權 ✓ — 現在可以開始工作階段了",
       mic_denied: "麥克風存取被拒絕：",
       silent: "（靜音）",
+      live_translate: "即時翻譯",
+      trans_source_title: "發言語種（預設自動辨識）",
+      trans_target_title: "翻譯目標語言",
+      trans_btn_start: "\ud83c\udf10 開始翻譯",
+      trans_btn_stop: "⏹ 停止翻譯",
+      trans_voice_on: "\ud83d\udd0a 開啟朗讀",
+      trans_voice_off: "\ud83d\udd07 關閉朗讀",
+      trans_voice_title: "在瀏覽器中朗讀譯文（離線語音合成）",
+      trans_hint_off: "翻譯在實況會議期間執行，使用本機摘要後端（本地 LLM）。每位參會者都可在自己的設備上翻譯。",
+      trans_hint_live: "正在翻譯 → {lang} · 從下一個轉證塊開始（每塊延遲約 1 分钟）",
+      trans_hint_after: "開始實況會議後即可翻譯",
+      trans_off_errors: "⚠️ 後端持續報錯，翻譯已停止",
+      trans_off_backend: "⚠️ 翻譯失敗：",
+      trans_failed: "無法開啟翻譯：",
+      trans_auto: "發言語種：自動辨識",
+      trans_heading: "翻譯",
+      trans_full_btn: "\ud83c\udf10 翻譯全文",
+      trans_full_busy: "正在翻譯全文…",
+      trans_full_failed: "全文翻譯失敗：",
+      trans_full_truncated: "⚠️ 轉證過長，僅翻譯了前段。",
       meeting_audio_stopped: "會議音訊已停止 — 麥克風仍在錄音",
       sys_audio_label: "系統／分頁音訊",
       no_sys_audio: "沒有系統／分頁音訊 — 請勾選「分享分頁／系統音訊」",
@@ -420,6 +484,26 @@
       rename_prompt: "Nombre de la sesión:",
       rename_failed: "error al renombrar: ",
       confirm_delete: "¿Eliminar «{name}» permanentemente?\n\nSe borrarán transcripción, resumen y audio.",
+      live_translate: "Traducción en directo",
+      trans_source_title: "Idioma hablado (detección automática por defecto)",
+      trans_target_title: "Traducir a",
+      trans_btn_start: "\ud83c\udf10 Iniciar traducción",
+      trans_btn_stop: "⏹ Detener traducción",
+      trans_voice_on: "\ud83d\udd0a Voz activada",
+      trans_voice_off: "\ud83d\udd07 Voz desactivada",
+      trans_voice_title: "Leer las traducciones en voz alta en el navegador (síntesis de voz sin conexión)",
+      trans_hint_off: "La traducción funciona durante una sesión en directo usando tu backend de resúmenes (LLM local). Cada participante puede traducir en su propio dispositivo.",
+      trans_hint_live: "traduciendo → {lang} · empieza con el siguiente bloque transcrito (hasta ~1 min de retardo por bloque)",
+      trans_hint_after: "la traducción comienza al iniciar una sesión en directo",
+      trans_off_errors: "⚠️ traducción detenida por errores repetidos del backend",
+      trans_off_backend: "⚠️ fallo de traducción: ",
+      trans_failed: "no se pudo iniciar la traducción: ",
+      trans_auto: "Idioma hablado: auto",
+      trans_heading: "Traducción",
+      trans_full_btn: "\ud83c\udf10 Traducir transcripción",
+      trans_full_busy: "traduciendo la transcripción…",
+      trans_full_failed: "fallo al traducir la transcripción: ",
+      trans_full_truncated: "⚠️ transcripción demasiado larga: solo se tradujo la primera parte.",
       delete_failed: "error al eliminar: ",
       open_failed: "no se pudo abrir la sesión: ",
       regenerate_short: "↻ Regenerar",
@@ -584,5 +668,29 @@
     };
   }
 
-  window.I18N = { lang, T, Tstatus, Ttpl, applyI18n, initLangSelect };
+  // Localized names for live-translation language codes (falls back to the
+  // server-provided English name). Keys: interface language -> code -> name.
+  const TRANS_NAMES = {
+    en: {},
+    es: { zh: "chino (simplificado)", "zh-TW": "chino (tradicional)", es: "español", fr: "francés",
+          de: "alemán", pt: "portugués", it: "italiano", ja: "japonés", ko: "coreano", ru: "ruso",
+          ar: "árabe", hi: "hindi", th: "tailandés", vi: "vietnamita", id: "indonesio", tr: "turco",
+          pl: "polaco", nl: "neerlandés", en: "inglés" },
+    zh: { zh: "简体中文", "zh-TW": "繁体中文", es: "西班牙语", fr: "法语", de: "德语", pt: "葡萄牙语",
+          it: "意大利语", ja: "日语", ko: "韩语", ru: "俄语", ar: "阿拉伯语", hi: "印地语", th: "泰语",
+          vi: "越南语", id: "印尼语", tr: "土耳其语", pl: "波兰语", nl: "荷兰语", en: "英语" },
+  };
+  TRANS_NAMES["zh-TW"] = { zh: "簡體中文", "zh-TW": "繁體中文", es: "西班牙語", fr: "法語", de: "德語",
+          pt: "葡萄牙語", it: "義大利語", ja: "日語", ko: "韓語", ru: "俄語", ar: "阿拉伯語", hi: "印地語",
+          th: "泰語", vi: "越南語", id: "印尼語", tr: "土耳其語", pl: "波蘭語", nl: "荷蘭語", en: "英語" };
+
+  function Ttrans(code, fallback) {
+    const m = TRANS_NAMES[lang];
+    if (m && m[code] != null) return m[code];
+    const en = TRANS_NAMES.en[code];
+    if (en != null) return en;
+    return fallback != null ? fallback : code;
+  }
+
+  window.I18N = { lang, T, Tstatus, Ttpl, Ttrans, applyI18n, initLangSelect };
 })();

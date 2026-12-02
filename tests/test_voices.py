@@ -112,6 +112,33 @@ def test_validation():
     print("  OK")
 
 
+def test_path_traversal_guard():
+    print("Testing profile path-traversal guard...")
+    # DELETE /api/voices/.. used to rmtree the whole data dir — every name
+    # that could address anything outside voices_dir/ must be inert
+    assert voices._slug("..") == "" and voices._slug(".") == ""
+    assert voices._slug("../evil") == "" and voices._slug("a/b") == ""
+    assert voices._pdir("..") == "" and voices._pdir("ok name") != ""
+    assert voices.delete("..") is False
+    assert voices.delete(".") is False
+    assert voices.delete("../../etc") is False
+    assert voices.get("..") is None
+    assert voices.set_allow_live("..", True) is None
+    # and the data dir itself is still intact after all that
+    assert os.path.isdir(os.path.dirname(voices.voices_dir()))
+    print("  OK")
+
+
+def test_sid_survives_deletion():
+    print("Testing sid uniqueness across deletions...")
+    a = voices.enroll("sid-a", tone(3.0, 900))
+    voices.delete("sid-a")
+    b = voices.enroll("sid-b", tone(3.0, 950))
+    assert b["sid"] != a["sid"], "a deleted profile's sid must not be reused"
+    voices.delete("sid-b")
+    print("  OK")
+
+
 # ------------------------------------------------------------------ server
 
 def client():
@@ -234,7 +261,9 @@ def test_dubbing_uses_enrolled_voice():
 
 if __name__ == "__main__":
     for fn in [test_enroll_list_match_delete, test_consent_invariant,
-               test_validation, test_server_voices_api,
+               test_validation, test_path_traversal_guard,
+               test_sid_survives_deletion,
+               test_server_voices_api,
                test_dubbing_uses_enrolled_voice]:
         fn()
     print("\nAll voice-profile tests passed.")

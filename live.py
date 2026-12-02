@@ -229,7 +229,7 @@ class ScriptedLiveBackend(LiveBackend):
     supports_partials = True
 
     def __init__(self, lines=("hello there", "second line", "third one")):
-        self.lines = list(lines)
+        self.lines = list(lines) or [""]    # empty list would ZeroDivision on %
         self._i = 0
         self._samples = 0
         self._partial_words = 0
@@ -355,8 +355,25 @@ class SherpaLiveBackend(LiveBackend):
             return ""
 
     def flush(self, segment: np.ndarray) -> str:
+        # decode the sub-chunk tail still buffered — the last phonemes of the
+        # utterance lived here and used to be thrown away with _buf
+        if self.recognizer is not None:
+            rest, self._buf = self._buf, np.zeros(0, np.float32)
+            try:
+                if len(rest):
+                    # pad with one full chunk of silence so the while-loop in
+                    # _decode() drains every last sample instead of re-tailing
+                    rest = np.concatenate([rest,
+                                           np.zeros(self._chunk, np.float32)])
+                    self._decode(rest)
+            except Exception:
+                log.debug("sherpa flush decode failed", exc_info=True)
         text = self.partial()
-        self.recognizer.reset(self._stream)
+        if self.recognizer is not None:
+            try:
+                self.recognizer.reset(self._stream)
+            except Exception:
+                pass
         self._buf = np.zeros(0, np.float32)
         return text
 
@@ -631,6 +648,8 @@ class LivePipeline:
                 self._q.put(("sentinel", None), timeout=2)
             except queue.Full:
                 self._q = queue.Queue()     # pathological; drop the backlog
+                if flush:                   # ...but never drop the final commit
+                    self._q.put_nowait(("flush", None))
                 self._q.put(("sentinel", None))
         self._thread.join(timeout)
         try:

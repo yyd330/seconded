@@ -225,6 +225,7 @@ THE SOFTWARE.
     <div id="banner">
       <div class="pulse" aria-hidden="true"></div>
       <div class="phase" id="phase" data-i18n="phase_idle">Idle</div>
+      <span id="rt-pill" style="display:none;font-size:11px;font-weight:700;padding:3px 10px;border-radius:99px;background:#1d3a2a;color:var(--green);white-space:nowrap;flex:none" title=""></span>
       <div class="msg" id="status" role="status" aria-live="polite" data-i18n="status_ready">Ready — start a new session or open a past one from the sidebar.</div>
       <button id="cancelbtn" class="danger" style="display:none" onclick="cancelProcessing()" title="Stop processing and discard this run" data-i18n="stop_discard" data-i18n-title="stop_discard_title">✕ Stop &amp; discard</button>
       <div class="timer" id="dur"></div>
@@ -271,6 +272,7 @@ THE SOFTWARE.
           <div class="controls">
             <select id="tplsel" title="Summary template" aria-label="Summary template" data-i18n-title="tplsel_title"></select>
             <select id="lensel" title="Summary length" aria-label="Summary length" data-i18n-title="lensel_title"></select>
+            <select id="langsum" title="Summary language" aria-label="Summary language" data-i18n-title="langsum_title"></select>
           </div>
         </div>
 

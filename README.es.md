@@ -1,5 +1,7 @@
 [English](README.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · **Español**
 
+> Nota: esta traducción puede ir por detrás del inglés; instalación y opciones actuales en [English](README.md).
+
 # Seconded — cada decisión, respaldada. Transcripción y resumen de reuniones en local
 
 Un asistente de reuniones **basado en web** totalmente local: captura audio desde cualquier dispositivo en el navegador (o sube una grabación), obtén subtítulos en vivo en una página web y recibe una **transcripción con identificación de hablantes + resumen IA** en el idioma de la reunión. Sin servicios en la nube — el reconocimiento de voz (ASR) se ejecuta localmente en CPU y el resumen lo genera tu propio LLM local (cualquier API compatible con OpenAI).

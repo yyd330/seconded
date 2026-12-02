@@ -232,6 +232,7 @@ def chat_stream(messages, on_token, max_tokens: int = None,
         except requests.exceptions.RequestException as e:
             raise RuntimeError(f"translation backend unreachable: {e}")
         if r.status_code == 400 and _rejected_reasoning(r.text):
+            r.close()          # don't strand the streamed connection on GC
             raise _ReasoningParamRejected()
         return r
 

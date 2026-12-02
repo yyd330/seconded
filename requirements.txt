@@ -1,4 +1,4 @@
-# Seconded dependencies (Python 3.12)
+# Seconded dependencies (Python 3.10–3.13; 3.12 recommended)
 # Install: pip install -r requirements.txt
 
 # Web server
@@ -7,29 +7,29 @@ flask>=3.0
 # Summary backend HTTP client
 requests>=2.31
 
-# ASR backends (both optional at runtime — install the one you use)
-#   qwen backend (default):   Qwen3-ASR + ForcedAligner
-#   faster-whisper backend:   any Whisper/CT2 model
+# ASR backends (both optional at runtime — the server degrades gracefully
+# to whichever is installed; --asr-backend qwen|faster-whisper)
+#   qwen backend (default):   Qwen3-ASR + ForcedAligner (pulls torch)
+#   faster-whisper backend:   any Whisper/CT2 model (smaller install)
 qwen-asr>=0.0.6
 faster-whisper>=1.0
 
 # Speaker diarization
 #   ecapa backend (default): SpeechBrain ECAPA-TDNN embeddings (multilingual)
-#   resemblyzer backend: lightweight English-centric fallback
+#   resemblyzer backend: optional lighter fallback — NOT on PyPI, install
+#   manually if you want it: pip install git+https://github.com/alvan/resemblyzer
+#   (issue #5; English-centric, weak on zh — the default ecapa covers this)
 speechbrain>=1.0        # pulls torch; needed for the default ecapa backend
 silero-vad>=5.0         # voice activity detection for diarization
-resemblyzer==0.1.6
 scikit-learn>=1.3
 
-# Streaming live ASR (issue #2, --live-backend sherpa / tier bundles):
-# Streaming live ASR + the real-time dubbing voice (issues #2/#3):
-# installing this turns ON the default real-time mode — streaming
-# subtitles/partial translations (--live-backend auto) and the zh+en Kokoro
-# dubbing voice (--tts-backend auto); both models (~100–700 MB int8 ONNX)
-# auto-download on first use. Without it everything still runs on the
-# classic block lane + browser voices.
-# sherpa-onnx>=1.10
-# huggingface_hub>=0.23   # only for the automatic model download
+# Streaming live ASR + the real-time dubbing voice (issues #2/#3, on by
+# default): streaming subtitles (--live-backend auto) and the zh+en Kokoro
+# dubbing voice (--tts-backend auto); the models (~100–700 MB int8 ONNX)
+# auto-download from HuggingFace on first use into ~/.cache/seconded/models.
+# Comment these out only for the classic ~45 s block lane + browser voices.
+sherpa-onnx>=1.10
+huggingface_hub>=0.23   # the automatic model download above
 
 # Audio I/O + resampling
 soundfile>=0.12
@@ -37,5 +37,8 @@ librosa>=0.10
 scipy>=1.10
 numpy>=1.24
 
-# PDF rendering (HTML -> PDF; markdown handled in report.py)
-weasyprint>=60.0
+# PDF export (HTML -> PDF). Optional: the server starts and everything else
+# works without it; PDF downloads report a hint instead. Needs system libs
+# (pango/cairo/fontconfig: `brew install pango` / `apt install
+# libpango-1.0-0`; on Windows PDF export is not currently supported).
+# weasyprint>=60.0

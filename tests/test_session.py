@@ -5,8 +5,10 @@ Covers: summary settings surviving session reuse, /start + /reset, cancel
 during model loading, upload/ingest guards, the regeneration lock, and the
 worker generation guard. Run with: python tests/test_session.py
 """
+import json
 import os
 import sys
+import tempfile
 import threading
 import time
 
@@ -162,6 +164,44 @@ def test_stale_worker_cannot_touch_new_session():
     print("  OK")
 
 
+def test_finalizing_session_is_locked_down():
+    """While a final pass is running, /start must not clobber the shared
+    session; a history regeneration failure must not mark a healthy session
+    as error."""
+    print("Testing finalizing-session guards...")
+    _idle_session()
+    c = client()
+    server.session.status = "finalizing"
+    try:
+        r = c.post("/start")
+        assert r.status_code == 409, "start accepted mid-finalize"
+    finally:
+        _idle_session()
+
+    # regen of some OTHER dir failing must leave a done session done
+    server.session.status = "done"
+    server.session.meeting_dir = None
+    orig_summarize = server.summarize
+
+    def boom(*a, **k):
+        raise RuntimeError("simulated LLM failure")
+    server.summarize = boom
+    try:
+        d = tempfile.mkdtemp()
+        with open(os.path.join(d, "transcript.txt"), "w") as f:
+            f.write("[00:00:00.00] Speaker 1: hello\n")
+        with open(os.path.join(d, "meta.json"), "w") as f:
+            json.dump({"name": "x"}, f)
+        assert server._regenerate(d) is True
+        time.sleep(1.0)              # let the regen thread hit the failure
+        assert server.session.status == "done", \
+            "a foreign regen failure stomped the session status"
+    finally:
+        server.summarize = orig_summarize
+        _idle_session()
+    print("  OK")
+
+
 if __name__ == "__main__":
     tests = [
         test_summary_settings_survive_new_session,
@@ -170,6 +210,7 @@ if __name__ == "__main__":
         test_ingest_rejects_odd_body,
         test_regenerate_lock_is_exclusive,
         test_stale_worker_cannot_touch_new_session,
+        test_finalizing_session_is_locked_down,
     ]
     failed = 0
     for t in tests:

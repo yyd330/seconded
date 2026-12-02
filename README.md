@@ -47,9 +47,13 @@ checkbox action items — and regenerate with another template anytime, no re-tr
 | **Android** | ✅ Chrome/Firefox over HTTPS | ❌ — same: record + upload | ✅ any browser |
 
 Notes:
-- Browsers only allow microphone capture over **HTTPS** (or `localhost`). The server runs
-  both: HTTP `:8765` (uploads/downloads) and HTTPS `:8766` (mic capture). Install the local
-  CA once per device via `/rootca` to remove the cert warning entirely.
+- Browsers only allow microphone capture over **HTTPS** (or `localhost`). Start the
+  server with `--https-port 8766` and it runs both: HTTP `:8765` (uploads/downloads)
+  and HTTPS `:8766` (mic capture). Install the local CA once per device via `/rootca`
+  to remove the cert warning entirely (needs [mkcert](https://github.com/FiloSottile/mkcert)
+  on the server: `brew install mkcert && mkcert -install`, or `winget install mkcert`
+  on Windows — without it the server uses a plain self-signed cert and you just
+  accept the warning once per device).
 - "System audio" means capturing what you *hear* in Zoom/Meet/etc. so both sides of the
   conversation end up in one recording. Only recent Chrome can do it on Mac (141+); Safari
   and Firefox cannot, on any platform.
@@ -83,11 +87,16 @@ Notes:
 - `static/i18n.js` — UI translations (English / 简体中文 / 繁體中文 / Español)
 - `tests/` — unit tests (no models needed): `test_summarize.py`, `test_auth.py`,
   `test_session.py`, `test_live.py`, `test_translator.py`, `test_voices.py`,
-  `test_tiers.py`; `test_smoke.py` hits a running server
+  `test_tiers.py`, `test_asr_join.py`, `test_translate.py`, `test_report.py`;
+  `test_smoke.py` hits a running server
 
 ## Quick start
+
+Requires **Python 3.10–3.13** (3.12 recommended) and `ffmpeg` on PATH for
+video/audio upload (`.mkv`, `.mov`, `.mp3`, ...). Models download on first run.
+
 ```bash
-./setup.sh                        # venv + deps (first run: models download on demand)
+./setup.sh                        # macOS/Linux: venv + deps (probes your python3)
 source .venv/bin/activate
 
 # Test with a local audio file (full pipeline: final pass → diarize → summary):
@@ -97,17 +106,26 @@ python server.py --file samples/sample_meeting_mixed.wav
 
 # Live mode (what the systemd service runs):
 python server.py --https-port 8766
+# the log prints the https://<your-lan-ip>:8766/ URL to open on phones/laptops
 ```
-Requires `ffmpeg` on PATH for video/audio upload (`.mkv`, `.mov`, `.mp3`, ...).
+
+**Windows:** run `powershell -ExecutionPolicy Bypass -File setup.ps1`, then
+`.venv\Scripts\python.exe server.py --https-port 8766`
+(PDF export is the one feature not supported on Windows; everything else works.)
 
 ## Always-on service (systemd, optional)
 Run `seconded.service` as a systemd user service to keep the server
-always available on your LAN (template with install steps at the top of the file):
+always available on your LAN:
 ```bash
+# from the repo clone: point the unit at YOUR path and install it
+sed "s|/PATH/TO/seconded|$PWD|" seconded.service > ~/.config/systemd/user/seconded.service
+systemctl --user daemon-reload && systemctl --user enable --now seconded
 systemctl --user status seconded     # check
 journalctl --user -u seconded -f     # logs
 systemctl --user restart seconded    # after code changes
 ```
+Headless boxes: make sure `ffmpeg` (and `openssl` unless you use mkcert) are on
+the default PATH (`/usr/local/bin:/usr/bin:/bin`).
 Enable linger (`loginctl enable-linger $USER`) so it starts at boot and auto-restarts on crash.
 
 ## Live meeting workflow
@@ -202,8 +220,10 @@ The **Summary settings** card picks the structure of the summary — one per mee
 - **Retrospective / review** — what went well, what didn't, root causes, improvement
   action items mapped to the problems they fix.
 
-Pick a summary length (short, medium or long); each session remembers which template
-and length produced its summary.
+Pick a summary length (short, medium or long), and a **summary language**
+(Auto-detect by default — the meeting's own language; or force English, 中文,
+日本語 …). Each session remembers which template, length and language produced
+its summary.
 
 Click **↻ Regenerate summary** on any finished session (current or in History) to re-run with
 a different template — no re-transcription.
@@ -215,6 +235,8 @@ a different template — no re-transcription.
 | `--no-incremental` | no work during the meeting; transcribe everything after it ends | weak/loaded CPU during the meeting |
 | `--no-live` | no live subtitles and no incremental work; only the final pass at end | saves all CPU during the meeting |
 | `--file X.wav` | run the pipeline on a local file and exit | testing |
+| `--port N` | HTTP port | default: `8765` |
+| `--https-port N` | also serve HTTPS on N (mic capture on other devices needs it) | e.g. `8766`; logs the LAN URL |
 | `--asr-backend qwen\|faster-whisper` | choose the ASR backend | default: `qwen` |
 | `--asr-model ID` | HF repo id or local dir for the chosen backend | e.g. `deepdml/faster-whisper-large-v3-turbo-ct2` |
 | `--asr-aligner ID\|none` | qwen backend: forced aligner for word timestamps | `none` = no word timestamps |
@@ -229,13 +251,15 @@ a different template — no re-transcription.
 | `--llm-url URL` + `--llm-model NAME` | translation slot on its own OpenAI-compatible server | defaults to the summary backend |
 | `--llm-launch GGUF [--llm-port N]` | start a resident llama-server for the translation slot | needs the `llama-server` binary |
 | `--auth-token TOKEN` | require this token on every request (see *Security*) | unset = no auth (default) |
+| `--diar-backend ecapa\|resemblyzer` | speaker-embedding backend | default: `ecapa` (multilingual; resemblyzer needs a manual git install) |
 
 Equivalent env vars (same defaults): `ASR_BACKEND`, `ASR_MODEL`, `ASR_ALIGNER`,
 `ASR_DEVICE`, `SUMMARY_API_URL`, `SUMMARY_MODEL`, `SUMMARY_TIMEOUT`,
 `SUMMARIZE_MAX_TOKENS`, `SUMMARIZE_MAX_CHARS`, `SECONDED_TOKEN`, `SECONDED_TIER`,
 `SECONDED_LIVE_BACKEND`, `LIVE_ASR_MODEL`, `SECONDED_TTS_BACKEND`,
 `SECONDED_TTS_MODEL`, `SECONDED_TTS_URL`, `SECONDED_LLM_URL`, `SECONDED_LLM_MODEL`,
-`LLM_MODEL_PATH`, `LLM_PORT`, `SECONDED_VOICES_DIR`, `SECONDED_VOICE_MATCH`.
+`LLM_MODEL_PATH`, `LLM_PORT`, `SECONDED_VOICES_DIR`, `SECONDED_VOICE_MATCH`,
+`DIAR_BACKEND`, `MEETINGS_OUTPUT_DIR`.
 (`LM_STUDIO_URL` / `LM_STUDIO_MODEL` / `LM_STUDIO_TIMEOUT` still work as legacy aliases.)
 
 ### Choosing models — examples

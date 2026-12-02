@@ -43,7 +43,7 @@ import os
 LMSTUDIO_URL = os.environ.get("SUMMARY_API_URL") or os.environ.get(
     "LM_STUDIO_URL", "http://127.0.0.1:8080/v1/chat/completions")
 MODEL = os.environ.get("SUMMARY_MODEL") or os.environ.get(
-    "LM_STUDIO_MODEL", "qwen3.8-flash-next-unsloth-ud-iq4_xs")
+    "LM_STUDIO_MODEL", "local-model")   # set this to YOUR loaded model id
 LMS_BIN = os.environ.get("LM_STUDIO_BIN") or (
     shutil.which("lms") or os.path.expanduser("~/.lmstudio/bin/lms"))
 LMSTUDIO_TIMEOUT = int(os.environ.get("SUMMARY_TIMEOUT") or os.environ.get(
@@ -522,9 +522,13 @@ def build_prompt(language: str, template: str = "default", length: str = "medium
     """
     tpl = TEMPLATES.get(template) or TEMPLATES["default"]
     ln = LENGTHS.get(length) or LENGTHS["medium"]
-    zh = (language == "zh")
+    zh = language in ("zh", "zh-TW")
     structure = tpl["structure_zh"] if zh else tpl["structure_en"]
-    if zh:
+    if language == "zh-TW":
+        lang_rule = ("LANGUAGE RULE: Write the ENTIRE summary in Traditional Chinese "
+                     "(繁體中文). Keep proper nouns, product names and code in their "
+                     "original form.")
+    elif zh:
         lang_rule = ("LANGUAGE RULE: Write the ENTIRE summary in Simplified Chinese (简体中文). "
                      "Keep proper nouns, product names and code in their original form.")
     else:
@@ -572,7 +576,8 @@ def detect_dominant_language(text: str) -> str:
 
 # Language code -> display name used in prompts
 LANG_NAMES = {
-    "en": "English", "zh": "Simplified Chinese", "ja": "Japanese", "ko": "Korean",
+    "en": "English", "zh": "Simplified Chinese", "zh-TW": "Traditional Chinese",
+    "ja": "Japanese", "ko": "Korean",
     "ru": "Russian", "es": "Spanish", "fr": "French", "de": "German",
     "pt": "Portuguese", "it": "Italian", "ar": "Arabic", "hi": "Hindi",
     "th": "Thai", "vi": "Vietnamese", "id": "Indonesian", "tr": "Turkish",

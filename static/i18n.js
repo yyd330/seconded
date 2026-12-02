@@ -153,6 +153,11 @@ THE SOFTWARE.
       trans_voice_off: "\ud83d\udd07 Voice off",
       trans_voice_title: "Read translations aloud in your browser (offline speech synthesis)",
       trans_hint_off: "Translation runs during a live session on your summary backend (local LLM). Each participant can translate on their own device.",
+      sumlang_auto: "Auto (detect)",
+      langsum_title: "Summary language — 'Auto' writes the summary in the language the meeting was held in",
+      rt_pill: "⚡ Real-time",
+      rt_tip_full: "Real-time mode: live subtitles stream as people speak, and dubbed voice clips are ready ≈3 s after each sentence.",
+      rt_tip_text: "Real-time mode: live subtitles and translations stream as people speak. Press 🔊 Voice for dubbed audio.",
       voices_title: "Voice profiles",
       voices_note: "Dubbing in translated mode only ever uses a voice enrolled here — enrollment recording is the consent, and nobody can be cloned without it.",
       voice_name_ph: "Name (e.g. Ann)",
@@ -283,6 +288,11 @@ THE SOFTWARE.
       trans_voice_off: "\ud83d\udd07 关闭朗读",
       trans_voice_title: "在浏览器中朗读译文（离线语音合成）",
       trans_hint_off: "翻译在实况会议期间运行，使用本机摘要后端（本地 LLM）。每位参会者都可以在自己的设备上翻译。",
+      sumlang_auto: "自动检测",
+      langsum_title: "摘要语言 — “自动”将按会议使用的语言撰写摘要",
+      rt_pill: "⚡ 实时",
+      rt_tip_full: "实时模式：字幕随说随出，每句话的配音音频约 3 秒后即可播放。",
+      rt_tip_text: "实时模式：字幕与翻译随说随出。点击 🔊 可收听配音。",
       voices_title: "声音档案",
       voices_note: "翻译配音模式只会使用在此预先录入的声音——录入录音即为同意凭证，未录入者绝不会被克隆。",
       voice_name_ph: "名字（如 Ann）",
@@ -416,6 +426,11 @@ THE SOFTWARE.
       trans_voice_off: "\ud83d\udd07 關閉朗讀",
       trans_voice_title: "在瀏覽器中朗讀譯文（離線語音合成）",
       trans_hint_off: "翻譯在實況會議期間執行，使用本機摘要後端（本地 LLM）。每位參會者都可在自己的設備上翻譯。",
+      sumlang_auto: "自動偵測",
+      langsum_title: "摘要語言 —「自動」將依會議使用的語言撰寫摘要",
+      rt_pill: "⚡ 即時",
+      rt_tip_full: "即時模式：字幕隨說隨出，每句話的配音音訊約 3 秒後即可播放。",
+      rt_tip_text: "即時模式：字幕與翻譯隨說隨出。點 🔊 可收聽配音。",
       voices_title: "聲音設定檔",
       voices_note: "翻譯配音模式只會使用在此預先錄入的聲音——錄入錄音即為同意憑證，未錄入者絕不會被複製。",
       voice_name_ph: "名字（如 Ann）",
@@ -549,6 +564,11 @@ THE SOFTWARE.
       trans_voice_off: "\ud83d\udd07 Voz desactivada",
       trans_voice_title: "Leer las traducciones en voz alta en el navegador (síntesis de voz sin conexión)",
       trans_hint_off: "La traducción funciona durante una sesión en directo usando tu backend de resúmenes (LLM local). Cada participante puede traducir en su propio dispositivo.",
+      sumlang_auto: "Automático (detectar)",
+      langsum_title: "Idioma del resumen: «Auto» escribe el resumen en el idioma de la reunión",
+      rt_pill: "⚡ Tiempo real",
+      rt_tip_full: "Modo en tiempo real: subtítulos al instante y voz doblada ≈3 s después de cada frase.",
+      rt_tip_text: "Modo en tiempo real: subtítulos y traducciones al instante. Pulsa 🔊 voz para el doblaje.",
       voices_title: "Perfiles de voz",
       voices_note: "El doblaje en modo traducido solo usa voces inscritas aquí: la grabación de inscripción es el consentimiento; nadie puede ser clonado sin ella.",
       voice_name_ph: "Nombre (p. ej. Ana)",
@@ -772,5 +792,6 @@ THE SOFTWARE.
     return fallback != null ? fallback : code;
   }
 
-  window.I18N = { lang, T, Tstatus, Ttpl, Tlen, Ttrans, applyI18n, initLangSelect };
+  window.I18N = { lang, T, Tstatus, Ttpl, Tlen, Ttrans, applyI18n, initLangSelect,
+                  Tsumlang_auto: () => T('sumlang_auto') };
 })();

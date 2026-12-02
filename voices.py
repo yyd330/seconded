@@ -98,7 +98,21 @@ def valid_name(name: str) -> bool:
 
 
 def _slug(name: str) -> str:
-    return name.strip().lower().replace(" ", "_")
+    """Filesystem-safe profile directory name. Must never escape
+    voices_dir(): '.', '..', anything containing a path separator or NUL is
+    rejected here (delete() used to rmtree whatever this returned)."""
+    s = (name or "").strip().lower().replace(" ", "_")
+    if (not s or s in (".", "..") or os.sep in s
+            or (os.altsep and os.altsep in s) or "/" in s or "\0" in s):
+        return ""
+    return s
+
+
+def _pdir(name: str) -> str:
+    """Profile dir, or '' when the name cannot address one. Callers treat
+    '' as 'not found'."""
+    s = _slug(name)
+    return os.path.join(voices_dir(), s) if s else ""
 
 
 def _read_wav(path: str):
@@ -107,6 +121,27 @@ def _read_wav(path: str):
     if data.ndim > 1:
         data = data.mean(axis=1)
     return data, sr
+
+
+def _next_sid() -> int:
+    """Monotonic per-profile TTS voice id. A deleted profile's sid must never
+    come back (the TTS lane would clone a stranger's voice under it), so the
+    high-water mark lives in a counter file, not in len(profiles)."""
+    cf = os.path.join(voices_dir(), ".sid")
+    try:
+        with open(cf) as f:
+            counter = int(f.read().strip())
+    except (OSError, ValueError):
+        counter = 1000
+    used = [int(p.get("sid", 0)) for p in _all(raw=True)]
+    sid = max([counter] + used + [1000]) + 1
+    try:
+        os.makedirs(voices_dir(), exist_ok=True)
+        with open(cf, "w") as f:
+            f.write(str(sid))
+    except OSError:
+        pass
+    return sid
 
 
 def enroll(name: str, audio: np.ndarray, sr: int = SR, *,
@@ -133,11 +168,13 @@ def enroll(name: str, audio: np.ndarray, sr: int = SR, *,
     with _lock:
         d = voices_dir()
         os.makedirs(d, exist_ok=True)
-        pdir = os.path.join(d, _slug(name))
+        pdir = _pdir(name)
+        if not pdir:
+            raise ValueError("invalid voice name (use 1-48 chars of a-z 0-9 space _ . -)")
         existing = _load(pdir)
         sid = existing.get("sid") if existing else None
         if sid is None:
-            sid = 1000 + len(_all(raw=True))     # stable per-profile TTS voice id
+            sid = _next_sid()
         os.makedirs(pdir, exist_ok=True)
         import soundfile as sf
         with open(os.path.join(pdir, "clip.wav"), "wb") as f:
@@ -154,8 +191,7 @@ def enroll(name: str, audio: np.ndarray, sr: int = SR, *,
             "embedding": vec.tolist(),
             "embed_backend": str(_embedder_override or "speaker"),
         }
-        with open(os.path.join(pdir, "profile.json"), "w") as f:
-            json.dump(profile, f, ensure_ascii=False, indent=1)
+        _write_profile(pdir, profile)
     log.info("voice profile enrolled: %s (sid=%s, consent=%s)", name, sid,
              consent_method)
     return profile
@@ -167,6 +203,16 @@ def _load(pdir: str) -> dict:
             return json.load(f)
     except (OSError, ValueError):
         return {}
+
+
+def _write_profile(pdir: str, profile: dict):
+    """profile.json atomically (tmp + rename): a crash mid-write must not
+    leave a profile that _load() silently treats as nonexistent."""
+    path = os.path.join(pdir, "profile.json")
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(profile, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, path)
 
 
 def _all(raw: bool = False) -> list:
@@ -193,13 +239,14 @@ def list_profiles() -> list:
 
 def get(name: str) -> "dict | None":
     with _lock:
-        return _load(os.path.join(voices_dir(), _slug(name or ""))) or None
+        pdir = _pdir(name or "")
+        return (_load(pdir) if pdir else None) or None
 
 
 def delete(name: str) -> bool:
     with _lock:
-        pdir = os.path.join(voices_dir(), _slug(name or ""))
-        if os.path.isdir(pdir):
+        pdir = _pdir(name or "")     # '' for '../'-style names: never rmtree
+        if pdir and os.path.isdir(pdir):
             shutil.rmtree(pdir)
             log.info("voice profile deleted: %s", name)
             return True
@@ -208,13 +255,12 @@ def delete(name: str) -> bool:
 
 def set_allow_live(name: str, allow: bool) -> "dict | None":
     with _lock:
-        pdir = os.path.join(voices_dir(), _slug(name or ""))
-        p = _load(pdir)
+        pdir = _pdir(name or "")
+        p = _load(pdir) if pdir else {}
         if not p:
             return None
         p["allow_live"] = bool(allow)
-        with open(os.path.join(pdir, "profile.json"), "w") as f:
-            json.dump(p, f, ensure_ascii=False, indent=1)
+        _write_profile(pdir, p)
         return _public(p)
 
 

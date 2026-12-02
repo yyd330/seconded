@@ -74,22 +74,27 @@ async function cancelProcessing(){
   setStatus(T('stopping'));
 }
 
-// ---------- summary template/length options ----------
-let TPLS = [], LENS = [];
+// ---------- summary template/length/language options ----------
+let TPLS = [], LENS = [], SLANGS = [];
 
 async function loadSettings(){
   try {
     const d = await (await fetch('/api/templates')).json();
-    TPLS = d.templates || []; LENS = d.lengths || [];
+    TPLS = d.templates || []; LENS = d.lengths || []; SLANGS = d.summary_langs || [];
     fillSel('#tplsel', TPLS, I18N.Ttpl);
     fillSel('#lensel', LENS, I18N.Tlen);
+    fillSel('#langsum', [{id:'auto', label:'Auto (detect)'}, ...SLANGS],
+            (id, label) => id === 'auto' ? I18N.Tsumlang_auto() : label);
     $('#tplsel').onchange = saveSettings;
     $('#lensel').onchange = saveSettings;
+    $('#langsum').onchange = saveSettings;
     // restore the user's last choices: localStorage survives refreshes
     let saved = {};
     try { saved = JSON.parse(localStorage.getItem('ma_settings') || '{}'); } catch(e){}
     if (TPLS.some(t => t.id === saved.template)) $('#tplsel').value = saved.template;
     if (LENS.some(l => l.id === saved.length)) $('#lensel').value = saved.length;
+    const langOk = id => id === 'auto' || SLANGS.some(l => l.id === id);
+    if (langOk(saved.language)) $('#langsum').value = saved.language;
     // a non-default choice already on the server (another device) wins
     try {
       const s = await (await fetch('/api/state')).json();
@@ -97,6 +102,8 @@ async function loadSettings(){
         $('#tplsel').value = s.template;
       if (s.length && s.length !== (d.defaults||{}).length && LENS.some(l=>l.id===s.length))
         $('#lensel').value = s.length;
+      if (s.summary_lang && s.summary_lang !== 'auto' && langOk(s.summary_lang))
+        $('#langsum').value = s.summary_lang;
     } catch(e){}
     saveSettings();   // push the restored selection to the server
   } catch(e){}
@@ -109,7 +116,8 @@ function fillSel(sel, items, tfn){
   }
 }
 async function saveSettings(){
-  const settings = {template: $('#tplsel').value, length: $('#lensel').value};
+  const settings = {template: $('#tplsel').value, length: $('#lensel').value,
+                    language: $('#langsum').value};
   try { localStorage.setItem('ma_settings', JSON.stringify(settings)); } catch(e){}
   await api('/api/settings', settings);
 }
@@ -742,7 +750,11 @@ async function startWithBoth(){ await startCapture(true); }
 
 async function startCapture(withSystem){
   if (!navigator.mediaDevices || !window.isSecureContext){
-    setStatus(T('mic_blocked_https'));
+    // build the exact URL this device should use — guessing the LAN IP is the
+    // #1 pairing dead-end; 8766 only exists if the server got --https-port
+    setStatus(T('mic_blocked_https').replace(/<[^>]*>/, location.hostname)
+            .replace('8766', String((location.port && location.port !== '8765')
+                                    ? location.port : '8766')));
     return;
   }
   setStatus(T('requesting_mic'));
@@ -809,10 +821,10 @@ async function resetSession(){
 }
 
 // ---------- new session ----------
-function newSession(){
-  stopMic();
-  api('/reset');
-  clearTranscriptUI();
+async function newSession(){
+  // the prominent sidebar button must not nuke a recording without a word
+  if (['live','loading'].includes(curStatus) && !confirm(T('confirm_discard'))) return;
+  stopMic(); await api('/reset'); clearTranscriptUI();
   $('#sessname').value = '';
   currentSession = null;
   setStatus(T('new_session_ready'));
@@ -977,6 +989,16 @@ setInterval(async ()=>{ try {
       const sub = `${s.models.asr} + ${s.models.summary}`;
       const el = $('#models-sub');
       if (el.textContent !== sub){ el.textContent = sub; el.title = sub; }
+    }
+    // real-time mode pill (issues #1-#3): confirms the streaming lane is live
+    const rp = $('#rt-pill');
+    if (rp){
+      const rt = s.realtime || {};
+      if (rt.streaming){
+        rp.textContent = T('rt_pill');
+        rp.title = rt.dubbing ? T('rt_tip_full') : T('rt_tip_text');
+        rp.style.display = '';
+      } else rp.style.display = 'none';
     }
   } catch(e){} }, 2000);
 

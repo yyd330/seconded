@@ -55,12 +55,15 @@ import signal
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import time
 
-# SIGUSR1 → full thread dump to stderr (non-fatal), for hang debugging
-faulthandler.register(signal.SIGUSR1, all_threads=True)
+# SIGUSR1 → full thread dump to stderr (non-fatal), for hang debugging.
+# POSIX-only signal: Windows has no SIGUSR1 (import would crash the server).
+if hasattr(signal, "SIGUSR1"):
+    faulthandler.register(signal.SIGUSR1, all_threads=True)
 from collections import deque
 from datetime import datetime
 
@@ -109,6 +112,9 @@ TTS_URL = os.environ.get("SECONDED_TTS_URL") or None
 # model bundle tier in use ("off" = today's per-flag defaults; see tiers.py
 # and issue #1). Set from --tier / SECONDED_TIER in the main block.
 ACTIVE_TIER = "off"
+# summary-language picker (UI "Summary settings"); "auto" detects per meeting.
+# Codes must exist in summarize.LANG_NAMES ("auto" handled separately).
+SUMMARY_LANGS = ["en", "zh", "zh-TW", "es", "fr", "de", "pt", "ja", "ko"]
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s",
                     datefmt="%H:%M:%S")
@@ -222,6 +228,7 @@ class Session:
         self.name = None             # user-chosen session name (UI)
         self.summary_template = "action"    # summary template id (see summarize.TEMPLATES)
         self.summary_length = "medium"      # summary length id (see summarize.LENGTHS)
+        self.summary_lang = "auto"          # "auto" = detect from transcript
         self.created_at = datetime.now().isoformat(timespec="seconds")
         self.lock = threading.Lock()
         self.ingest_bytes = 0        # bytes received via /ingest (diagnostics)
@@ -279,7 +286,7 @@ def _reuse_session():
     """Re-initialize the global session for a new run, keeping the user's
     summary settings — /api/settings says they apply to the next run, and the
     UI only re-pushes them on change, so a reset must not discard them."""
-    tpl, ln = session.summary_template, session.summary_length
+    tpl, ln, sl = session.summary_template, session.summary_length, session.summary_lang
     if session.live is not None:
         # never leak a live pipeline into the next session
         try:
@@ -291,9 +298,15 @@ def _reuse_session():
             session.translator.stop()
         except Exception:
             log.debug("translator stop failed", exc_info=True)
+    for _p in _TTS_FILES.values():        # unlink the dub clips, not just the index
+        try:
+            os.remove(_p)
+        except OSError:
+            pass
     _TTS_FILES.clear()
     session.__init__()
     session.summary_template, session.summary_length = tpl, ln
+    session.summary_lang = sl
 
 
 def sse_broadcast(event: str, data: dict):
@@ -312,6 +325,16 @@ def sse_broadcast(event: str, data: dict):
 def fmt_ts(sec: float) -> str:
     h = int(sec // 3600); m = int((sec % 3600) // 60); s = sec % 60
     return f"{h:02d}:{m:02d}:{s:05.2f}"
+
+
+def _write_json(path: str, obj):
+    """Atomic JSON write (tmp + rename). A crash mid-write used to truncate
+    meta.json — and _list_history() silently hides sessions it can't parse,
+    so the whole meeting disappeared from the sidebar."""
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(obj, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, path)
 
 
 # ---------------------------------------------------------------- live loop
@@ -453,6 +476,7 @@ _TTS = None                                  # resident _tts_mod backend
 _TTS_FAILED = False                          # one load attempt per config;
                                              # POST /api/tts retries forcibly
 _TTS_LOCK = threading.Lock()
+_translator_lock = threading.Lock()          # streaming translator creation
 _TTS_FILES: dict = {}                        # served name -> wav path (live session)
 _TTS_SEQ = itertools.count(1)
 _tts_q: "queue.Queue" = queue.Queue(maxsize=64)
@@ -477,8 +501,15 @@ def _ensure_tts(force: bool = False):
                     log.info("server TTS on: %s", b.description)
                 except Exception as e:
                     _TTS_FAILED = True
-                    log.warning("server TTS unavailable: %s", e)
-                    sse_broadcast("status", {"msg": f"server TTS unavailable: {e}"})
+                    if TTS_BACKEND == "auto":
+                        # optional fast-path not installed — the classic
+                        # lane + browser voices are the designed fallback,
+                        # not something to alarm the user about
+                        log.info("server dubbing voice off (sherpa-onnx not "
+                                 "installed, or --tts-model missing): %s", e)
+                    else:
+                        log.warning("server TTS unavailable: %s", e)
+                        sse_broadcast("status", {"msg": f"server TTS unavailable: {e}"})
         return _TTS
 
 
@@ -546,6 +577,15 @@ def _tts_pump():
         with open(path, "wb") as f:
             f.write(wav)
         _TTS_FILES[name] = path
+        # bounded clip cache: unlink oldest beyond the retention cap, or a
+        # long-lived service quietly fills /tmp one sentence at a time
+        while len(_TTS_FILES) > 240:
+            oldk, oldp = next(iter(_TTS_FILES.items()))
+            del _TTS_FILES[oldk]
+            try:
+                os.remove(oldp)
+            except OSError:
+                pass
         sse_broadcast("tts_ready", {"url": f"/api/tts/{name}", "t": t0,
                                     "speaker": spk, "text": sentence})
 
@@ -577,7 +617,12 @@ def _on_live_sentence(sentence: str, utt: dict):
     global _tts_thread
     if not session.tts_enabled or _ensure_tts() is None:
         return
-    for chunk in _tts_chunks(sentence):
+    chunks = _tts_chunks(sentence)
+    free = _tts_q.maxsize - _tts_q.qsize()
+    if free < len(chunks):
+        # queue full: drop the whole sentence rather than dub half of it
+        return
+    for chunk in chunks:
         try:
             _tts_q.put_nowait((chunk, utt.get("start"), utt.get("speaker", -1)))
         except queue.Full:
@@ -614,19 +659,22 @@ def _ensure_live_translator():
     session runs the streaming pipeline; block-based translation_loop keeps
     serving sessions without the pipeline."""
     if not (session.trans_config and session.status == "live"
-            and session.live is not None and session.translator is None):
+            and session.live is not None):
         return
-    cfg = dict(session.trans_config)
-    try:
-        session.translator = _translator_mod.StreamingTranslator(
-            source=cfg.get("source", "auto"), target=cfg["target"],
-            on_result=_on_live_translation, on_sentence=_on_live_sentence,
-            on_status=_on_translator_status)
-    except ValueError as e:
-        sse_broadcast("status", {"msg": f"live translation unavailable: {e}"})
-        return
-    log.info("streaming translator on: %s -> %s", cfg.get("source", "auto"),
-             cfg.get("target"))
+    with _translator_lock:
+        if session.translator is not None:   # two callers raced; keep the first
+            return
+        cfg = dict(session.trans_config)
+        try:
+            session.translator = _translator_mod.StreamingTranslator(
+                source=cfg.get("source", "auto"), target=cfg["target"],
+                on_result=_on_live_translation, on_sentence=_on_live_sentence,
+                on_status=_on_translator_status)
+        except ValueError as e:
+            sse_broadcast("status", {"msg": f"live translation unavailable: {e}"})
+            return
+        log.info("streaming translator on: %s -> %s", cfg.get("source", "auto"),
+                 cfg.get("target"))
     sse_broadcast("status", {"msg": "live translation: streaming per utterance"})
 
 
@@ -737,8 +785,23 @@ def _finish_cancelled():
 
 
 def final_pass():
+    """Thread entry: no exception may leave the session stuck in
+    'finalizing' — that state refuses /reset and /start alike."""
+    try:
+        _final_pass_body()
+    except Exception as e:
+        log.exception("final pass failed")
+        session.status = "error"
+        sse_broadcast("status", {"msg": f"processing failed: {e} "
+                                        "(try /reset, then start over)"})
+
+
+def _final_pass_body():
     t0 = time.time()
     timings = {}   # stage -> seconds, recorded into meta.json for the reports
+    if session.abort_event.is_set():
+        _finish_cancelled()
+        return
     # live pipeline first: commit the speech still in flight so its utterances
     # belong to this meeting (and its worker thread stops touching state)
     live_utts = session.live.stop(flush=True) if session.live else []
@@ -854,6 +917,12 @@ def final_pass():
     # outputs
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     meeting_dir = os.path.join(OUTPUT_ROOT, f"meeting-{stamp}")
+    _dup = 2
+    while os.path.exists(meeting_dir):
+        # two meetings finishing in the same second (e.g. --file + upload)
+        # must not silently overwrite each other's artifacts
+        meeting_dir = os.path.join(OUTPUT_ROOT, f"meeting-{stamp}-{_dup}")
+        _dup += 1
     summary_path = write_outputs(meeting_dir, lang, text, timestamps, segs)
     with open(os.path.join(meeting_dir, "audio.wav"), "wb") as f:
         sf.write(f, audio, SR, format="WAV", subtype="PCM_16")
@@ -872,32 +941,33 @@ def final_pass():
     # (script detection can't tell Spanish from French); fall back to script
     # detection on the transcript (handles mixed-language meetings)
     from summarize import detect_dominant_language, normalize_lang
-    sum_lang = normalize_lang(lang) or detect_dominant_language(transcript_text)
+    sum_lang = (session.summary_lang
+                if getattr(session, "summary_lang", "auto") != "auto"
+                else (normalize_lang(lang) or detect_dominant_language(transcript_text)))
     session.meta = {"Language": lang, "Duration": fmt_ts(len(audio) / SR),
                     "Speakers": n_spk}
 
     # persist session record so history survives restarts and is downloadable anytime
-    with open(os.path.join(meeting_dir, "meta.json"), "w") as f:
-        json.dump({
-            "name": session.name or f"Meeting {stamp}",
-            "created_at": session.created_at,
-            "language": lang,
-            "summary_language": sum_lang,
-            "duration_s": round(len(audio) / SR, 1),
-            "speakers": n_spk,
-            "timings": timings,
-            "models": {"asr": engine.description,
-                       "summary": f"{_summarize_mod.MODEL} @ {_summarize_mod.LMSTUDIO_URL}"},
-            "live": ({"backend": session.live.backend.description,
-                      "utterances": len(live_utts),
-                      "speakers": (session.live.tracker.speaker_count
-                                   if session.live.tracker else 0),
-                      "avg_commit_latency_s": session.live.stats.get("avg_latency"),
-                      "dropped": session.live.stats.get("dropped", 0)}
-                     if session.live else None),
-            "segments": [{"start": s.start, "end": s.end, "text": s.text,
-                          "speaker": s.speaker} for s in segs],
-        }, f, ensure_ascii=False, indent=1)
+    _write_json(os.path.join(meeting_dir, "meta.json"), {
+        "name": session.name or f"Meeting {stamp}",
+        "created_at": session.created_at,
+        "language": lang,
+        "summary_language": sum_lang,
+        "duration_s": round(len(audio) / SR, 1),
+        "speakers": n_spk,
+        "timings": timings,
+        "models": {"asr": engine.description,
+                   "summary": f"{_summarize_mod.MODEL} @ {_summarize_mod.LMSTUDIO_URL}"},
+        "live": ({"backend": session.live.backend.description,
+                  "utterances": len(live_utts),
+                  "speakers": (session.live.tracker.speaker_count
+                               if session.live.tracker else 0),
+                  "avg_commit_latency_s": session.live.stats.get("avg_latency"),
+                  "dropped": session.live.stats.get("dropped", 0)}
+                 if session.live else None),
+        "segments": [{"start": s.start, "end": s.end, "text": s.text,
+                      "speaker": s.speaker} for s in segs],
+    })
 
     # final transcript to UI
     sse_broadcast("final", {
@@ -917,6 +987,10 @@ def final_pass():
             t_sum = time.time()
             from concurrent.futures import ThreadPoolExecutor, TimeoutError
             def _do_summarize():
+                if not transcript_text.strip():
+                    # a silent meeting is a clean "nothing to summarize", not
+                    # an LLM round-trip that some backends 400 on
+                    return ("_(no speech detected — nothing to summarize)_")
                 return summarize(transcript_text, language=sum_lang,
                                  template=session.summary_template, length=session.summary_length)
             # NOTE: not a `with ThreadPoolExecutor(...)`: its __exit__ joins the
@@ -938,8 +1012,7 @@ def final_pass():
                 with open(os.path.join(meeting_dir, "meta.json")) as f:
                     _m = json.load(f)
                 _m["timings"] = timings
-                with open(os.path.join(meeting_dir, "meta.json"), "w") as f:
-                    json.dump(_m, f, ensure_ascii=False, indent=1)
+                _write_json(os.path.join(meeting_dir, "meta.json"), _m)
             except Exception:
                 pass
             _write_summary_file(meeting_dir, md, lang, n_spk, len(audio) / SR, stamp,
@@ -981,8 +1054,7 @@ def _maybe_auto_name(d: str, md_body: str):
                     name = name[:i + (1 if sep == "。" else 0)]
                     break
             meta["name"] = name[:80]
-            with open(os.path.join(d, "meta.json"), "w") as f:
-                json.dump(meta, f, ensure_ascii=False, indent=1)
+            _write_json(os.path.join(d, "meta.json"), meta)
             log.info("auto-named session %r", meta["name"])
             return
     except Exception:
@@ -1025,8 +1097,7 @@ def _write_summary_file(d, md_body, lang, n_spk, dur_s, stamp, template, length)
             meta = json.load(f)
         meta["template"] = template
         meta["length"] = length
-        with open(meta_path, "w") as f:
-            json.dump(meta, f, ensure_ascii=False, indent=1)
+        _write_json(meta_path, meta)
     except Exception:
         pass
 
@@ -1043,7 +1114,7 @@ def _load_transcript_text(d):
         return ""
 
 
-def _regenerate(d, template=None, length=None):
+def _regenerate(d, template=None, length=None, language=None):
     """Re-run the summary for a session dir (current or history) with new
     settings. Returns False (without waiting) if another job holds the lock."""
     if not REGEN_LOCK.acquire(blocking=False):
@@ -1061,7 +1132,10 @@ def _regenerate(d, template=None, length=None):
             except Exception:
                 meta_lang = None
             from summarize import detect_dominant_language, normalize_lang
-            lang = normalize_lang(meta_lang) or detect_dominant_language(text)
+            if language and language != "auto":
+                lang = language           # explicit user choice wins
+            else:
+                lang = normalize_lang(meta_lang) or detect_dominant_language(text)
             t0 = time.time()
             md = summarize(text, language=lang, template=template or "default",
                            length=length or "medium")
@@ -1073,21 +1147,27 @@ def _regenerate(d, template=None, length=None):
                 dur_s = meta.get("duration_s", 0.0)
                 timings = meta.setdefault("timings", {})
                 timings["summary_s"] = round(time.time() - t0, 1)
-                with open(os.path.join(d, "meta.json"), "w") as f:
-                    json.dump(meta, f, ensure_ascii=False, indent=1)
+                _write_json(os.path.join(d, "meta.json"), meta)
             except Exception:
                 n_spk, dur_s = 1, 0.0
             _write_summary_file(d, md, lang, n_spk, dur_s, stamp,
                                 template or "default", length or "medium")
-            # a successful regeneration clears any stale error state
+            # a successful regeneration clears a stale error state (only for
+            # the session this dir belongs to — never a live/unrelated one)
             with session.lock:
-                if session.status == "error":
+                if (session.status == "error" and session.meeting_dir and
+                        os.path.abspath(session.meeting_dir) == os.path.abspath(d)):
                     session.status = "done"
             sse_broadcast("status", {"msg": "summary regenerated"})
         except Exception as e:
             log.exception("regenerate failed")
             with session.lock:
-                session.status = "error"
+                # never stomp a healthy or live session with an old job's
+                # failure — only mark error if this session's own summary broke
+                if (session.meeting_dir and
+                        os.path.abspath(session.meeting_dir) == os.path.abspath(d)
+                        and session.status == "done"):
+                    session.status = "error"
             sse_broadcast("status", {"msg": f"regeneration failed: {e}"})
         finally:
             REGEN_LOCK.release()
@@ -1111,9 +1191,19 @@ def api_state():
     with session.lock:
         dur = session.total_samples / SR
         tpl, ln = session.summary_template, session.summary_length
+        sl = session.summary_lang
+        live_now = session.live           # authoritative while a meeting runs
+    streaming = live_now is not None
+    if not streaming:
+        # idle view: what WOULD a new session use?
+        streaming = (LIVE_BACKEND not in ("", "off", "none")) and (
+            LIVE_BACKEND not in ("auto", "sherpa")
+            or livemod.sherpa_available())
     return jsonify({"status": session.status, "duration": round(dur, 1),
                     "speakers": session.meta.get("Speakers", 0),
-                    "template": tpl, "length": ln,
+                    "template": tpl, "length": ln, "summary_lang": sl,
+                    "realtime": {"streaming": bool(streaming),
+                                 "dubbing": TTS_BACKEND not in ("", "off", "none")},
                     "models": {"asr": engine.description,
                                "summary": _summarize_mod.MODEL,
                                "summary_url": _summarize_mod.LMSTUDIO_URL}})
@@ -1123,6 +1213,11 @@ def api_state():
 def start():
     if session.status == "live":
         return jsonify({"error": "already live"}), 409
+    if session.status == "finalizing":
+        # the finishing meeting still owns the shared state (status, buffers,
+        # meeting dir); starting over mid-finalize used to corrupt both
+        return jsonify({"error": "previous meeting is still processing — "
+                                 "wait for it or stop it first"}), 409
     _reuse_session()
     session.status = "loading"
     sse_broadcast("status", {"msg": "starting…"})
@@ -1152,11 +1247,14 @@ def start():
                 log.warning("live pipeline failed to start", exc_info=True)
                 sse_broadcast("status", {"msg": f"live ASR disabled: {e}"})
             # LIVE_MODE == None → no live subtitles, just buffer audio
-            session.status = "live"
+            # publish every per-session state BEFORE flipping status: /end
+            # that lands between the two used to see a stale worker_done
             session.live = live_pl
-            sse_broadcast("status", {"msg": "listening — stream audio to /ingest"})
             if LIVE_MODE is not None or INCREMENTAL:
                 session.worker_done.clear()
+            session.status = "live"
+            sse_broadcast("status", {"msg": "listening — stream audio to /ingest"})
+            if LIVE_MODE is not None or INCREMENTAL:
                 threading.Thread(target=worker_loop, daemon=True).start()
                 _restart_translation()
                 _ensure_live_translator()
@@ -1186,6 +1284,33 @@ def ingest():
     return "", 204
 
 
+def _mkcert_caroot():
+    """Where mkcert keeps its local CA (mkcert -CAROOT). The path is NOT
+    portable: macOS uses ~/Library/Application Support, Linux ~/.local/share,
+    Windows %LOCALAPPDATA% — hardcoding one broke /rootca on macOS."""
+    try:
+        bin_ = shutil.which("mkcert")
+        if bin_:
+            r = subprocess.run([bin_, "-CAROOT"], capture_output=True, text=True,
+                               timeout=5)
+            if r.returncode == 0 and r.stdout.strip():
+                return r.stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        pass
+    home = os.path.expanduser("~")
+    if sys.platform == "darwin":
+        cands = [os.path.join(home, "Library", "Application Support", "mkcert")]
+    elif os.name == "nt":
+        cands = [os.path.join(os.environ.get("LOCALAPPDATA", ""), "mkcert")]
+    else:
+        cands = [os.environ.get("XDG_DATA_HOME") or os.path.join(home, ".local", "share")]
+    cands.append(os.path.join(home, ".local", "share"))
+    for c in cands:
+        if c and os.path.exists(os.path.join(c, "rootCA.pem")):
+            return c
+    return None
+
+
 @app.route("/rootca")
 def rootca():
     """Serve the local CA certificate (mkcert) so clients can trust this server.
@@ -1193,8 +1318,9 @@ def rootca():
     One-time per device: download this file and install it into your OS/browser
     trusted store — after that, https://<ip>:8766 shows no security warning.
     """
-    ca_path = os.path.expanduser("~/.local/share/mkcert/rootCA.pem")
-    if not (os.path.exists(ca_path) and os.access(ca_path, os.R_OK)):
+    caroot = _mkcert_caroot()
+    ca_path = os.path.join(caroot, "rootCA.pem") if caroot else ""
+    if not (ca_path and os.path.exists(ca_path) and os.access(ca_path, os.R_OK)):
         return ("This server's certificate is self-signed; there is no local CA to install. "
                 "Accept the browser warning once per device instead.", 404,
                 {"Content-Type": "text/plain"})
@@ -1217,14 +1343,16 @@ def end():
 @app.route("/api/templates")
 def api_templates():
     """Summary template + length options for the UI (hidden ones excluded)."""
-    from summarize import TEMPLATES, LENGTHS
+    from summarize import TEMPLATES, LENGTHS, LANG_NAMES
     return jsonify({
         "templates": [{"id": k, "label": v["label_en"]}
                       for k, v in TEMPLATES.items() if not v.get("hidden")],
         "lengths":   [{"id": k, "label": v["label_en"]} for k, v in LENGTHS.items()],
+        "summary_langs": [{"id": k, "label": LANG_NAMES[k]} for k in SUMMARY_LANGS],
         "defaults":  {"template": "action",
                       "length": next((k for k, v in LENGTHS.items() if v.get("default")),
-                                     "medium")},
+                                     "medium"),
+                      "language": "auto"},
     })
 
 
@@ -1253,16 +1381,21 @@ def api_live():
 
 @app.route("/api/settings", methods=["POST"])
 def api_settings():
-    """Save summary template/length for the current session (applied on next run/regen)."""
+    """Save summary template/length/language for the current session (applied
+    on next run/regen)."""
     data = request.get_json(silent=True) or {}
     from summarize import TEMPLATES, LENGTHS
+    lang_ok = set(SUMMARY_LANGS) | {"auto"}
     with session.lock:
         if "template" in data and data["template"] in TEMPLATES:
             session.summary_template = data["template"]
         if "length" in data and data["length"] in LENGTHS:
             session.summary_length = data["length"]
+        if "language" in data and data["language"] in lang_ok:
+            session.summary_lang = data["language"]
         return jsonify({"ok": True, "template": session.summary_template,
-                        "length": session.summary_length})
+                        "length": session.summary_length,
+                        "language": session.summary_lang})
 
 
 @app.route("/api/translate", methods=["GET", "POST"])
@@ -1275,11 +1408,11 @@ def api_translate():
     sessions the UI calls /api/translate/text on the whole transcript instead.
     """
     if request.method == "GET":
+        tr = session.translator    # read once: it may be cleared concurrently
         return jsonify({"enabled": bool(session.trans_config),
                         "config": session.trans_config,
                         "available": _translate_mod.is_available(),
-                        "streaming": (session.translator.snapshot()
-                                      if session.translator else None),
+                        "streaming": tr.snapshot() if tr else None,
                         "targets": [{"id": k, "name": v}
                                     for k, v in _translate_mod.TARGET_LANGUAGES.items()]})
     data = request.get_json(silent=True) or {}
@@ -1321,6 +1454,12 @@ def api_tts():
     data = request.get_json(silent=True) or {}
     want = bool(data.get("enabled"))
     if want:
+        if _TTS is None and _TTS_LOCK.locked():
+            # auto model still downloading/loading in the background: accept
+            # the opt-in now, dubbing starts as soon as it's ready (sentences
+            # before that are skipped, like any mid-meeting enable)
+            session.tts_enabled = True
+            return jsonify({"ok": True, "enabled": True, "loading": True})
         if not _ensure_tts(force=True):
             return jsonify({"error": "no server TTS configured "
                                      "(--tts-backend sherpa|http|fake)"}), 409
@@ -1492,7 +1631,9 @@ def regenerate_current():
     d = session.meeting_dir
     if not d or not os.path.isdir(d):
         return jsonify({"ok": False, "error": "no finished session to regenerate"}), 409
-    ok = _regenerate(d, template=session.summary_template, length=session.summary_length)
+    ok = _regenerate(d, template=session.summary_template,
+                     length=session.summary_length,
+                     language=session.summary_lang)
     return (jsonify({"ok": True}), 202 if ok else
             (jsonify({"ok": False, "error": "another regeneration is already running"}), 409))
 
@@ -1665,8 +1806,7 @@ def history_rename(dir):
         with open(mp) as f:
             meta = json.load(f)
         meta["name"] = new_name
-        with open(mp, "w") as f:
-            json.dump(meta, f, ensure_ascii=False, indent=1)
+        _write_json(mp, meta)
     except Exception as e:
         return jsonify({"error": str(e)}), 500
     return jsonify({"ok": True, "name": new_name})
@@ -1901,8 +2041,7 @@ def history_rediarize(dir):
             meta["segments"] = [{"start": s.start, "end": s.end, "text": s.text,
                                  "speaker": s.speaker} for s in segs]
             meta.setdefault("timings", {})["diarization_s"] = round(time.time() - t0, 1)
-            with open(os.path.join(d, "meta.json"), "w") as f:
-                json.dump(meta, f, ensure_ascii=False, indent=1)
+            _write_json(os.path.join(d, "meta.json"), meta)
             write_outputs(d, meta.get("language", ""), "", None, segs)
             sse_broadcast("status", {"msg": f"speaker detection done: {n_spk} speakers"})
         except Exception as e:
@@ -1947,21 +2086,25 @@ def history_view(dir):
 
 @app.route("/events")
 def events():
-    def gen(q):
-        with sse_lock:
-            for p in session.events:  # replay history to late joiners
-                yield f"event: {p['event']}\ndata: {json.dumps(p['data'])}\n\n"
-        while True:
-            try:
-                p = q.get(timeout=15)
-                yield f"event: {p['event']}\ndata: {json.dumps(p['data'])}\n\n"
-            except Exception:
-                yield ": keepalive\n\n"
-
     import queue
     q = queue.Queue()
+    # Snapshot the replay buffer AND register the client in one critical
+    # section, then yield OUTSIDE the lock — yielding while holding sse_lock
+    # used to stall every sse_broadcast (and every worker thread broadcasting)
+    # for as long as one slow client stopped reading.
     with sse_lock:
+        replay = list(session.events)
         sse_clients.append(q)
+
+    def gen(q=q, replay=replay):
+        for p in replay:                 # replay history to late joiners
+            yield f"event: {p['event']}\ndata: {json.dumps(p['data'])}\n\n"
+        while True:
+            try:
+                ev = q.get(timeout=15)
+                yield f"event: {ev['event']}\ndata: {json.dumps(ev['data'])}\n\n"
+            except Exception:
+                yield ": keepalive\n\n"
 
     def gen_guarded(q=q):
         try:
@@ -2028,7 +2171,7 @@ def run_file(path: str, source_name: str = None, live_step_s: int = 8):
     final_pass()
     # wait for the summary thread to finish so `--file` runs to completion
     for _ in range(1200):  # up to ~30 min for a long meeting + slow LLM
-        if session.status in ("done", "error"):
+        if session.status in ("done", "error", "idle"):   # idle = cancelled
             break
         time.sleep(1.5)
     log.info("file mode finished: status=%s", session.status)
@@ -2255,17 +2398,31 @@ if __name__ == "__main__":
                             shutil.copyfile(cand_key, key)
                             used_mkcert = True
             if not used_mkcert:
-                r = subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
-                                    "-keyout", key, "-out", crt, "-days", "3650",
-                                    "-subj", "/CN=seconded",
-                                    "-addext", f"subjectAltName=DNS:localhost,IP:{host_ip},IP:127.0.0.1"],
-                                   capture_output=True, text=True)
+                if not _sh.which("openssl"):
+                    raise SystemExit(
+                        "cannot create the HTTPS certificate: neither mkcert nor "
+                        "openssl found. Install one — e.g. `brew install mkcert` "
+                        "(macOS), `apt install libssl-bin`/openssl (Linux), or "
+                        "choco install openssl (Windows) — or run with plain "
+                        "--port only.")
+                try:
+                    r = subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048",
+                                        "-nodes", "-keyout", key, "-out", crt,
+                                        "-days", "3650", "-subj", "/CN=seconded",
+                                        "-addext",
+                                        f"subjectAltName=DNS:localhost,IP:{host_ip},IP:127.0.0.1"],
+                                       capture_output=True, text=True)
+                except OSError as e:
+                    raise SystemExit(f"openssl failed to run: {e}")
                 if r.returncode != 0:
                     raise SystemExit(f"failed to generate self-signed cert: {r.stderr}")
             log.info("generated %s (valid 10 years)", "mkcert certificate (locally-trusted CA)"
                      if used_mkcert else "self-signed cert")
         ssl_ctx = (crt, key)
-        log.info("HTTPS on port %d — clients can install the local CA via /rootca to skip warnings", args.https_port)
+        log.info("HTTPS on port %d — other devices on this network open "
+                 "https://%s:%d/ (mic capture needs HTTPS); install the local CA "
+                 "via http://localhost:%d/rootca to skip warnings",
+                 args.https_port, _lan_ip() or "<this-ip>", args.https_port, args.port)
 
     if ssl_ctx:
         # serve BOTH plain HTTP and HTTPS concurrently

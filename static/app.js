@@ -41,7 +41,8 @@ function connect(){
 }
 
 function api(path, body){
-  const opt = {method:'POST'}; if(body) opt.body = JSON.stringify(body);
+  const opt = {method:'POST'};
+  if(body){ opt.body = JSON.stringify(body); opt.headers = {'Content-Type':'application/json'}; }
   return fetch(path,opt).then(r=>r.json()).catch(()=>({}));
 }
 
@@ -266,6 +267,91 @@ function pumpDub(){
 }
 
 function stopDub(){ dub.q.length = 0; dub.playing = false; }
+
+async function enableDubIfVoice(){
+  // translation just switched on with voice already preferred: ask the
+  // server for dubbed audio if it has a TTS backend (silent otherwise)
+  if (!dub.configured || !transState.voice) return;
+  try {
+    const r = await fetch('/api/tts', {method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({enabled: true})});
+    const d = await r.json().catch(()=>({}));
+    dub.on = r.ok && d.enabled === true;
+  } catch(e){ dub.on = false; }
+}
+
+// ---------- voice profiles (issue #4: pre-enrolled voices + consent) ----------
+let vrec = null, vchunks = [], vstream = null;
+
+async function loadVoices(){
+  try {
+    const d = await (await fetch('/api/voices')).json();
+    $('#voice-warn').style.display = d.embedder_available ? 'none' : '';
+    renderVoices(d.profiles || []);
+  } catch(e){ $('#voices-card').style.display = 'none'; }
+}
+
+function renderVoices(list){
+  const box = $('#voices-list'); box.replaceChildren();
+  if (!list.length){
+    const e = document.createElement('div');
+    e.className = 'empty'; e.style.cssText = 'padding:10px 0;font-size:12.5px';
+    e.textContent = T('voices_empty'); box.appendChild(e); return;
+  }
+  for (const p of list){
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex;gap:12px;align-items:center;padding:4px 0;font-size:13px';
+    const nm = document.createElement('b'); nm.textContent = p.name; nm.style.flex = '1';
+    const lab = document.createElement('label'); lab.style.cssText = 'display:flex;gap:5px;align-items:center;color:var(--dim)';
+    const cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = !!p.allow_live;
+    cb.onchange = () => api('/api/voices/' + encodeURIComponent(p.name), {allow_live: cb.checked});
+    lab.appendChild(cb); lab.appendChild(document.createTextNode(T('voice_allow_live')));
+    const del = document.createElement('button'); del.className = 'ghost'; del.textContent = '✕'; del.title = T('voice_deleted');
+    del.onclick = async () => {
+      await fetch('/api/voices/' + encodeURIComponent(p.name), {method:'DELETE'});
+      setStatus(T('voice_deleted')); loadVoices();
+    };
+    row.appendChild(nm); row.appendChild(lab); row.appendChild(del); box.appendChild(row);
+  }
+}
+
+function requireVoiceConsent(){
+  if (!$('#voice-consent').checked){ setStatus(T('voice_consent')); $('#voice-consent').focus(); return false; }
+  if (!$('#voice-name').value.trim()){ $('#voice-name').focus(); return false; }
+  return true;
+}
+
+async function toggleVoiceRec(){
+  if (vrec){ vrec.stop(); return; }
+  if (!requireVoiceConsent()) return;
+  try { vstream = await navigator.mediaDevices.getUserMedia({audio: true}); }
+  catch(e){ setStatus(T('voice_failed') + e.message); return; }
+  vchunks = [];
+  vrec = new MediaRecorder(vstream);
+  vrec.ondataavailable = e => { if (e.data.size) vchunks.push(e.data); };
+  vrec.onstop = async () => {
+    if (vstream) vstream.getTracks().forEach(t => t.stop());
+    vstream = null; vrec = null;
+    $('#voice-rec-btn').textContent = T('voice_enroll');
+    await uploadVoice(new Blob(vchunks, {type: 'audio/webm'}));
+  };
+  vrec.start();
+  $('#voice-rec-btn').textContent = T('voice_enroll_stop');
+}
+
+async function uploadVoice(blob){
+  const fd = new FormData();
+  fd.append('name', $('#voice-name').value.trim());
+  fd.append('consent', 'true');
+  fd.append('file', blob, 'enrollment.webm');
+  try {
+    const r = await fetch('/api/voices', {method: 'POST', body: fd});
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok){ setStatus(T('voice_failed') + (d.error || r.status)); return; }
+    setStatus(T('voice_enrolled', {name: d.name}));
+    loadVoices();
+  } catch(e){ setStatus(T('voice_failed') + e.message); }
+}
 
 // ---------- spoken translation (browser speechSynthesis, fully local) ----------
 function transVoiceLang(target){ return target === 'zh-TW' ? 'zh-TW' : (target === 'zh' ? 'zh-CN' : target); }
@@ -904,5 +990,11 @@ loadSettings();
 loadSidebar();
 transState.voice = transVoicePref();
 loadDub().then(()=>loadTranslation());
+loadVoices();
+$('#voice-file').addEventListener('change', ev => {
+  const f = ev.target.files[0];
+  if (f && requireVoiceConsent()) uploadVoice(f);
+  ev.target.value = '';
+});
 if (navigator.mediaDevices && navigator.mediaDevices.addEventListener)
   navigator.mediaDevices.addEventListener('devicechange', listMicDevices);

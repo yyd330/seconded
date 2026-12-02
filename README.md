@@ -76,12 +76,14 @@ Notes:
   GGUF in the LLM slot
 - `tts.py` — server-side TTS backends (issue #3): sherpa-onnx offline voices,
   any OpenAI-compatible `/v1/audio/speech` endpoint, deterministic test tones
+- `voices.py` — pre-enrolled voice profiles + consent records (issue #4):
+  enrollment clips, speaker-embedding matching, dubbing voice selection
 - `static/index.html` — the web UI (dark theme): live subtitles, capture controls, uploads,
   session history, downloads
 - `static/i18n.js` — UI translations (English / 简体中文 / 繁體中文 / Español)
 - `tests/` — unit tests (no models needed): `test_summarize.py`, `test_auth.py`,
-  `test_session.py`, `test_live.py`, `test_translator.py`, `test_tiers.py`;
-  `test_smoke.py` hits a running server
+  `test_session.py`, `test_live.py`, `test_translator.py`, `test_voices.py`,
+  `test_tiers.py`; `test_smoke.py` hits a running server
 
 ## Quick start
 ```bash
@@ -233,7 +235,7 @@ Equivalent env vars (same defaults): `ASR_BACKEND`, `ASR_MODEL`, `ASR_ALIGNER`,
 `SUMMARIZE_MAX_TOKENS`, `SUMMARIZE_MAX_CHARS`, `SECONDED_TOKEN`, `SECONDED_TIER`,
 `SECONDED_LIVE_BACKEND`, `LIVE_ASR_MODEL`, `SECONDED_TTS_BACKEND`,
 `SECONDED_TTS_MODEL`, `SECONDED_TTS_URL`, `SECONDED_LLM_URL`, `SECONDED_LLM_MODEL`,
-`LLM_MODEL_PATH`, `LLM_PORT`.
+`LLM_MODEL_PATH`, `LLM_PORT`, `SECONDED_VOICES_DIR`, `SECONDED_VOICE_MATCH`.
 (`LM_STUDIO_URL` / `LM_STUDIO_MODEL` / `LM_STUDIO_TIMEOUT` still work as legacy aliases.)
 
 ### Choosing models — examples
@@ -335,6 +337,32 @@ State of the tiers' latency budget (measured per machine): utterance commit
 ≈0.5 s (#2) + first translated sentence ≈0.5–1.5 s + first audio clip ≈0.1–0.6 s
 → the ≤5 s target lands inside the budget on Balanced hardware; `/api/live`
 and `GET /api/translate` (`streaming`) report the running numbers.
+
+### Voice profiles + consent (`voices.py` — [issue #4](https://github.com/yyd330/seconded/issues/4))
+
+**Hard rule: dubbing never clones a voice on the fly.** A session speaker's
+dubbed sentences only ever use a *pre-enrolled* voice profile — the enrollment
+recording (or an explicitly confirmed harvest from the person's own past
+meeting) is stored as the consent artifact next to the voice embedding, and
+an unenrolled speaker always falls back to the stock TTS voice (or silence).
+
+Enroll from the UI (*Voice profiles* card: record a few seconds, or pick an
+audio file — the consent checkbox is enforced server-side), or via the API:
+
+```bash
+curl -F name=ann -F consent=true -F file=@ann.wav localhost:8765/api/voices
+curl localhost:8765/api/voices                 # list (never exposes embeddings)
+curl -X DELETE localhost:8765/api/voices/ann   # remove clip+embedding+record
+```
+
+During a live session with diarization on, each utterance's speaker embedding
+is compared against the profiles (cosine ≥ `SECONDED_VOICE_MATCH`, default
+0.55); the first match binds that session's speaker to the profile's TTS
+voice id for the rest of the meeting. Per-profile "live dubbing" can be
+toggled off without deleting the profile. Profiles live under
+`~/.local/share/seconded/voices/` (override: `SECONDED_VOICES_DIR`) — local,
+never synced. Matching needs a speaker embedder on the server
+(`speechbrain` or `resemblyzer`, same as post-meeting diarization).
 
 ## Performance (measured on default models, CPU ASR)
 | Step | Speed |

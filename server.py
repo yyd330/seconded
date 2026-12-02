@@ -78,6 +78,7 @@ import tiers
 import translate as _translate_mod
 import translator as _translator_mod
 import tts as _tts_mod
+import voices as _voices
 
 SR = 16000
 LIVE_WINDOW_S = 12      # rolling window for live subtitles (demo mode)
@@ -239,6 +240,8 @@ class Session:
         # gates server-side dubbing audio for this session
         self.translator = None
         self.tts_enabled = False
+        # session speaker id -> enrolled voice profile sid (issue #4)
+        self.speaker_voices = {}
 
     def push(self, pcm_bytes: bytes):
         self.push_arr(np.frombuffer(pcm_bytes, dtype=np.int16)
@@ -398,6 +401,12 @@ def _on_live_utterance(utt: dict):
     with session.lock:
         session.committed.append(dict(utt))
     sse_broadcast("utterance", utt)
+    if session.tts_enabled:
+        pl = session.live
+        if pl is not None and pl.tracker is not None:
+            # runs on the pipeline thread, right after this utterance's
+            # embedding was computed -> safe to grab it here
+            _match_speaker_voice(utt.get("speaker"), pl.tracker.last_embedding)
     tr = session.translator
     if tr is not None:
         tr.feed(utt)           # streaming translation lane (issue #3)
@@ -462,9 +471,30 @@ def _ensure_tts():
 
 
 def _voice_for(speaker: int):
-    """Voice a dubbed sentence is spoken with. Issue #4 plugs enrolled voice
-    profiles in here; stock/None until then."""
-    return None
+    """Voice a dubbed sentence is spoken with (issue #4): the enrolled voice
+    profile matched to this session speaker, else None (stock voice). Only
+    pre-enrolled, consented profiles ever appear in this map."""
+    return session.speaker_voices.get(speaker)
+
+
+def _match_speaker_voice(speaker, embedding):
+    """Try to bind a session speaker to an enrolled profile from one
+    utterance embedding. First match sticks; an unenrolled speaker never
+    matches anything (consent invariant, issue #4)."""
+    if speaker is None or speaker < 0 or embedding is None:
+        return
+    if speaker in session.speaker_voices:
+        return
+    try:
+        sid, name = _voices.voice_for_embedding(embedding)
+    except Exception:
+        log.debug("voice profile match failed", exc_info=True)
+        return
+    if sid:
+        session.speaker_voices[speaker] = sid
+        log.info("speaker %d matched enrolled voice %r", speaker, name)
+        sse_broadcast("status", {"msg": f"speaker {speaker + 1} will be dubbed "
+                                        f"in enrolled voice “{name}”"})
 
 
 def _tts_pump():
@@ -1263,6 +1293,124 @@ def api_tts_file(fn):
     if not path or not os.path.isfile(path):
         return jsonify(error="not found"), 404
     return send_file(path, mimetype="audio/wav", max_age=3600)
+
+
+# --------------------------------------------------- voice profiles (issue #4)
+
+@app.route("/api/voices", methods=["GET", "POST"])
+def api_voices():
+    """Pre-enrolled voice profiles (issue #4). GET lists them (never the
+    embeddings). POST multipart {name, consent:"true", allow_live?, file}
+    enrolls one — the enrollment recording IS the consent artifact, so an
+    un-ticked consent box is a hard 400. Dubbing only ever uses these."""
+    if request.method == "GET":
+        return jsonify({"profiles": _voices.list_profiles(),
+                        "embedder_available": _voices.embedder_available(),
+                        "dir": _voices.voices_dir()})
+    name = (request.form.get("name") or "").strip().lower()
+    if not _voices.valid_name(name):
+        return jsonify(error="invalid voice name (1-48 chars: letters, "
+                             "digits, space _ . -)"), 400
+    if (request.form.get("consent") or "").lower() not in ("1", "true", "yes", "on"):
+        return jsonify(error="consent required: the person being enrolled "
+                             "must have agreed (their voice is only ever "
+                             "used for dubbing they enabled)"), 400
+    f = request.files.get("file")
+    if not f:
+        return jsonify(error="missing audio file (field 'file')"), 400
+    if not _voices.embedder_available():
+        return jsonify(error="no speaker embedder available on the server "
+                             "(install speechbrain or resemblyzer)"), 409
+    fd, tmp = tempfile.mkstemp(suffix=os.path.splitext(f.filename or "a.wav")[1] or ".wav")
+    with os.fdopen(fd, "wb") as out:
+        f.save(out)
+    try:
+        wav = _voice_load_wav(tmp, is_temp=True)
+        profile = _voices.enroll(
+            name, wav, SR, consent_method="enrollment-recording",
+            allow_live=(request.form.get("allow_live", "true") or "true"
+                        ).lower() not in ("0", "false", "no"))
+        return jsonify(profile), 201
+    except ValueError as e:
+        return jsonify(error=str(e)), 400
+    except Exception as e:
+        log.exception("voice enrollment failed")
+        return jsonify(error=str(e)), 500
+    finally:
+        for p in {tmp}:
+            try: os.unlink(p)
+            except OSError: pass
+
+
+def _voice_load_wav(path: str, is_temp: bool = False) -> np.ndarray:
+    """Any audio/video container -> mono 16 kHz float32 (ffmpeg when needed).
+    `is_temp` uploads are deleted once their audio is in memory (repo rule:
+    temp files die as soon as they're parsed)."""
+    orig = path
+    if os.path.splitext(path)[1].lower() not in (".wav", ".flac", ".ogg"):
+        path = extract_audio(path)     # mono 16 kHz WAV
+    try:
+        data, sr = sf.read(path, dtype="float32")
+    finally:
+        if is_temp:
+            try: os.unlink(orig)
+            except OSError: pass
+        if path != orig:
+            try: os.unlink(path)
+            except OSError: pass
+    if data.ndim > 1:
+        data = data.mean(axis=1)
+    if sr != SR:
+        import scipy.signal as sig
+        data = sig.resample_poly(data, SR, sr).astype(np.float32)
+    return np.asarray(data, np.float32)
+
+
+@app.route("/api/voices/harvest", methods=["POST"])
+def api_voices_harvest():
+    """Enroll from the speaker's own past meeting: cut the cleanest segment
+    of one diarized speaker out of a finished meeting's audio.wav. Clicking
+    this is the explicit confirmation — recorded as the consent method."""
+    data = request.get_json(silent=True) or {}
+    name = (data.get("name") or "").strip().lower()
+    if not _voices.valid_name(name):
+        return jsonify(error="invalid voice name"), 400
+    if not _voices.embedder_available():
+        return jsonify(error="no speaker embedder available on the server "
+                             "(install speechbrain or resemblyzer)"), 409
+    d = os.path.realpath(os.path.join(OUTPUT_ROOT,
+                                      os.path.basename(str(data.get("dir") or ""))))
+    wav_path = os.path.join(d, "audio.wav")
+    if not d.startswith(os.path.realpath(OUTPUT_ROOT)) or not os.path.isfile(wav_path):
+        return jsonify(error="meeting dir not found"), 404
+    try:
+        start, end = float(data.get("start") or 0), float(data.get("end") or 0)
+    except (TypeError, ValueError):
+        return jsonify(error="start/end must be numbers"), 400
+    audio = _voice_load_wav(wav_path)
+    seg = audio[int(max(0, start) * SR):int(max(0, end) * SR)]
+    if (data.get("consent") is not True):
+        return jsonify(error="consent required"), 400
+    try:
+        profile = _voices.enroll(name, seg, SR, consent_method="harvest-confirmed",
+                                 allow_live=bool(data.get("allow_live", True)))
+        return jsonify(profile), 201
+    except ValueError as e:
+        return jsonify(error=str(e)), 400
+
+
+@app.route("/api/voices/<name>", methods=["POST", "DELETE"])
+def api_voice_one(name):
+    """POST {"allow_live": bool} toggles live dubbing; DELETE removes the
+    profile (clip + embedding + consent record) for good."""
+    if request.method == "DELETE":
+        return (jsonify({"ok": True}) if _voices.delete(name)
+                else (jsonify(error="not found"), 404))
+    data = request.get_json(silent=True) or {}
+    p = _voices.set_allow_live(name, bool(data.get("allow_live", True)))
+    if p is None:
+        return jsonify(error="not found"), 404
+    return jsonify(p)
 
 
 @app.route("/api/translate/text", methods=["POST"])

@@ -135,8 +135,8 @@ TIERS = {
             "llm": _m("Qwen/Qwen3.5-9B Q4_K_M", "Apache-2.0", approx_mb=5500,
                       note=_TURBO_LLM + " — 'your own big local model' is a first-class option"),
             "tts": _m("Qwen/Qwen3-TTS-12Hz-1.7B-Base", "Apache-2.0", approx_mb=3400,
-                      note="voice-preserving dubbing via enrolled profiles "
-                           "(issues #3/#4)"),
+                      note="dubbing voice selection via enrolled profiles "
+                           "(voices.py, issues #3/#4); bundled weights pending"),
         },
     },
 }

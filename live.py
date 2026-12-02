@@ -442,6 +442,7 @@ class OnlineSpeakerTracker:
         self.centroids = []          # normalized vectors, index == speaker id
         self.history = []            # [(start_hint unused, end, speaker)]
         self.assignments = 0
+        self.last_embedding = None   # normalized vector of the last assign()
 
     def assign(self, audio: np.ndarray, sr: int = SR) -> int:
         """Returns the speaker id, or -1 when the utterance is too short or
@@ -458,6 +459,7 @@ class OnlineSpeakerTracker:
         if n <= 0 or not np.all(np.isfinite(vec)):
             return -1
         vec = vec / n
+        self.last_embedding = vec          # voice-profile matching (issue #4)
         if not self.centroids:
             self.centroids.append(vec)
             self.assignments += 1

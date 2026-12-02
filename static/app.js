@@ -77,32 +77,37 @@ async function loadSettings(){
   try {
     const d = await (await fetch('/api/templates')).json();
     TPLS = d.templates || []; LENS = d.lengths || [];
-    fillSel('#tplsel', TPLS);
+    fillSel('#tplsel', TPLS, I18N.Ttpl);
+    fillSel('#lensel', LENS, I18N.Tlen);
     $('#tplsel').onchange = saveSettings;
-    // restore the user's last template choice: localStorage survives refreshes
+    $('#lensel').onchange = saveSettings;
+    // restore the user's last choices: localStorage survives refreshes
     let saved = {};
     try { saved = JSON.parse(localStorage.getItem('ma_settings') || '{}'); } catch(e){}
     if (TPLS.some(t => t.id === saved.template)) $('#tplsel').value = saved.template;
-    // a non-default template already on the server (another device) wins
+    if (LENS.some(l => l.id === saved.length)) $('#lensel').value = saved.length;
+    // a non-default choice already on the server (another device) wins
     try {
       const s = await (await fetch('/api/state')).json();
       if (s.template && s.template !== (d.defaults||{}).template && TPLS.some(t=>t.id===s.template))
         $('#tplsel').value = s.template;
+      if (s.length && s.length !== (d.defaults||{}).length && LENS.some(l=>l.id===s.length))
+        $('#lensel').value = s.length;
     } catch(e){}
     saveSettings();   // push the restored selection to the server
   } catch(e){}
 }
-function fillSel(sel, items){
+function fillSel(sel, items, tfn){
   const el = $(sel); el.replaceChildren();
   for(const it of items){
     const o = document.createElement('option');
-    o.value = it.id; o.textContent = I18N.Ttpl(it.id, it.label); el.appendChild(o);
+    o.value = it.id; o.textContent = tfn(it.id, it.label); el.appendChild(o);
   }
 }
 async function saveSettings(){
-  try { localStorage.setItem('ma_settings',
-    JSON.stringify({template: $('#tplsel').value})); } catch(e){}
-  await api('/api/settings', {template: $('#tplsel').value});
+  const settings = {template: $('#tplsel').value, length: $('#lensel').value};
+  try { localStorage.setItem('ma_settings', JSON.stringify(settings)); } catch(e){}
+  await api('/api/settings', settings);
 }
 
 // ---------- live translation ----------
@@ -288,6 +293,12 @@ function renderSidebar(){
         <button title="${escapeHtml(T('del'))}" onclick="event.stopPropagation();deleteSession('${jsq(s.dir)}','${jsq(s.name || s.dir)}')">🗑</button>
       </div>`;
     item.onclick = () => selectSession(s.dir, s.name);
+    // keyboard access: focusable rows, Enter/Space opens like a click
+    item.tabIndex = 0;
+    item.setAttribute('role', 'button');
+    item.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); item.click(); }
+    });
     list.appendChild(item);
   }
 }
@@ -329,12 +340,17 @@ async function viewSession(dir, name){
   // legacy/hidden template ids (e.g. old 'default' sessions) aren't in the
   // dropdown — align the stored setting with what the select actually shows
   if (!TPLS.some(t => t.id === d.template)) d.template = (TPLS[0]||{}).id;
+  if (!LENS.some(l => l.id === d.length)) d.length = 'medium';
   window.viewSessionSettings = {template: d.template, length: d.length};
   $('#m-dlbar').insertAdjacentHTML('beforeend',
     `<span class="dl-group" style="gap:6px">
-       <select id="m-tplsel" onchange="window.viewSessionSettings.template=this.value"
+       <select id="m-tplsel" aria-label="${escapeHtml(T('tplsel_title'))}" onchange="window.viewSessionSettings.template=this.value"
          style="padding:8px;border-radius:8px;border:1px solid var(--line);background:var(--panel2);color:var(--fg);font-size:12.5px">
          ${TPLS.map(t=>`<option value="${t.id}" ${d.template===t.id?'selected':''}>${escapeHtml(I18N.Ttpl(t.id, t.label))}</option>`).join('')}
+       </select>
+       <select id="m-lensel" aria-label="${escapeHtml(T('lensel_title'))}" onchange="window.viewSessionSettings.length=this.value"
+         style="padding:8px;border-radius:8px;border:1px solid var(--line);background:var(--panel2);color:var(--fg);font-size:12.5px">
+         ${LENS.map(l=>`<option value="${l.id}" ${d.length===l.id?'selected':''}>${escapeHtml(I18N.Tlen(l.id, l.label))}</option>`).join('')}
        </select>
        <button onclick="regenerateHistory('${jsq(dir)}')">${escapeHtml(T('regenerate_short'))}</button>
        <button onclick="rediarizeHistory('${jsq(dir)}')" title="${escapeHtml(T('rediarize_title'))}">${escapeHtml(T('rediarize_short'))}</button>
@@ -598,14 +614,23 @@ async function startCapture(withSystem){
     return;
   }
   setStatus(T('requesting_mic'));
-  await api('/start');
+  const start = await fetch('/start', {method:'POST'});
+  if (!start.ok){
+    // e.g. 409 'already live' — capturing twice would double-ingest audio
+    const d = await start.json().catch(()=>({}));
+    setStatus(T('start_failed') + (d.error || start.status));
+    return;
+  }
   const constraints = {audio:{echoCancellation:true, noiseSuppression:true}};
   const devId = $('#micdev').value;
   if (devId) constraints.audio.deviceId = {exact: devId};
   try { mediaStream = await navigator.mediaDevices.getUserMedia(constraints); }
   catch(err){
     try { mediaStream = await navigator.mediaDevices.getUserMedia({audio:true}); }
-    catch(e2){ setStatus(T('mic_denied')+e2.message); return; }
+    catch(e2){
+      api('/reset');   // never leave the server live with nothing streaming
+      setStatus(T('mic_denied')+e2.message); return;
+    }
   }
   await makePipeline(); attachMic();
   const devName = $('#micdev').selectedOptions[0];
@@ -616,6 +641,8 @@ async function startCapture(withSystem){
       label += ` + ${sysLabel}`;
       $('#addsysbtn').style.display='none';
     } catch(e){
+      // mic capture is already rolling — offer to add the meeting audio again
+      $('#addsysbtn').style.display='';
       setStatus(label + ' — ' + T('sys_audio_not_added') + e.message);
       return;
     }
@@ -682,7 +709,12 @@ function uploadFile(f){
   const xhr = new XMLHttpRequest();
   const fd = new FormData(); fd.append('file', f);
   xhr.open('POST', '/upload');
-  xhr.upload.onprogress = (e) => { if (e.lengthComputable) fill.style.width = (e.loaded/e.total*100) + '%'; };
+  xhr.upload.onprogress = (e) => {
+    if (!e.lengthComputable) return;
+    const p = Math.round(e.loaded / e.total * 100);
+    fill.style.width = p + '%';
+    setStatus(T('uploading', {name: f.name, mb: (f.size/1e6).toFixed(1)}) + ` — ${p}%`);
+  };
   xhr.onload = () => {
     let msg;
     try { const d = JSON.parse(xhr.responseText);
@@ -716,7 +748,7 @@ async function regenerateCurrent(){
   const note = $('#regen-note');
   note.textContent = T('regenerating');
   const r = await fetch('/regenerate', {method:'POST', headers:{'Content-Type':'application/json'},
-    body: JSON.stringify({template:$('#tplsel').value})});
+    body: JSON.stringify({template:$('#tplsel').value, length:$('#lensel').value})});
   const d = await r.json().catch(()=>({}));
   if(!r.ok){ note.textContent = T('regen_failed') + (d.error || r.status); return; }
   note.textContent = T('regenerating_banner');

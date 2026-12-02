@@ -51,6 +51,8 @@ THE SOFTWARE.
       upload_hint_html: '…or drag & drop it here. Uploads always run as their <b>own session</b> — the mic stays untouched.',
       summary_settings: "Summary settings",
       tplsel_title: "Summary template",
+      lensel_title: "Summary length",
+      start_failed: "could not start session: ",
       live_transcript: "Live transcript",
       live_rolling: "Live (rolling window)",
       collapse: "▼ Collapse transcript",
@@ -139,6 +141,9 @@ THE SOFTWARE.
       tpl_interview: "Interview (candidate, guest, user research)",
       tpl_retrospective: "Retrospective / review (what went well & what didn't)",
       tpl_default: "Standard (recommended)",
+      len_short: "Short (quick skim)",
+      len_medium: "Medium (default)",
+      len_long: "Long & thorough",
       live_translate: "Live translation",
       trans_source_title: "Spoken language (auto-detect by default)",
       trans_target_title: "Translate to",
@@ -186,6 +191,8 @@ THE SOFTWARE.
       upload_hint_html: "…或将文件拖放到此处。上传的文件始终作为<b>独立会话</b>处理 — 不影响麦克风。",
       summary_settings: "摘要设置",
       tplsel_title: "摘要模板",
+      lensel_title: "摘要长度",
+      start_failed: "无法开始会话：",
       live_transcript: "实时字幕",
       live_rolling: "实时（滚动窗口）",
       collapse: "▼ 收起字幕",
@@ -294,6 +301,9 @@ THE SOFTWARE.
       tpl_interview: "访谈（候选人、嘉宾、用户调研）",
       tpl_retrospective: "回顾 / 复盘（哪些做得好、哪些不好）",
       tpl_default: "标准（推荐）",
+      len_short: "简短（速览）",
+      len_medium: "中等（默认）",
+      len_long: "详尽完整",
     },
     "zh-TW": {
       _name: "繁體中文",
@@ -321,6 +331,8 @@ THE SOFTWARE.
       upload_hint_html: "…或將檔案拖放到此處。上傳的檔案一律作為<b>獨立工作階段</b>處理 — 不影響麥克風。",
       summary_settings: "摘要設定",
       tplsel_title: "摘要範本",
+      lensel_title: "摘要長度",
+      start_failed: "無法開始工作階段：",
       live_transcript: "即時字幕",
       live_rolling: "即時（視窗滾動）",
       collapse: "▼ 收合字幕",
@@ -429,6 +441,9 @@ THE SOFTWARE.
       tpl_interview: "訪談（候選人、來賓、使用者研究）",
       tpl_retrospective: "回顧 / 複盤（哪些做得好、哪些不好）",
       tpl_default: "標準（建議）",
+      len_short: "簡短（速覽）",
+      len_medium: "中等（預設）",
+      len_long: "詳盡完整",
     },
     es: {
       _name: "Español",
@@ -456,6 +471,8 @@ THE SOFTWARE.
       upload_hint_html: "…o arrástralo y suéltalo aquí. Las subidas siempre se procesan como <b>sesión propia</b>: el micrófono no se ve afectado.",
       summary_settings: "Ajustes del resumen",
       tplsel_title: "Plantilla de resumen",
+      lensel_title: "Longitud del resumen",
+      start_failed: "no se pudo iniciar la sesión: ",
       live_transcript: "Transcripción en directo",
       live_rolling: "En directo (ventana móvil)",
       collapse: "▼ Contraer transcripción",
@@ -564,6 +581,9 @@ THE SOFTWARE.
       tpl_interview: "Entrevista (candidato, invitado, investigación de usuarios)",
       tpl_retrospective: "Retrospectiva / revisión (qué funcionó y qué no)",
       tpl_default: "Estándar (recomendado)",
+      len_short: "Corto (vistazo)",
+      len_medium: "Medio (predeterminado)",
+      len_long: "Largo y detallado",
     },
   };
 
@@ -644,6 +664,14 @@ THE SOFTWARE.
     return s != null ? s : (fallback != null ? fallback : id);
   }
 
+  // summary length labels, same id → localized-label pattern as Ttpl
+  function Tlen(id, fallback) {
+    const k = "len_" + id;
+    const s = (I18N[lang] && I18N[lang][k] != null) ? I18N[lang][k]
+            : (I18N.en[k] != null ? I18N.en[k] : null);
+    return s != null ? s : (fallback != null ? fallback : id);
+  }
+
   function applyI18n() {
     document.documentElement.lang = lang === "zh-TW" ? "zh-Hant" : lang;
     document.querySelectorAll("[data-i18n]").forEach(el => { el.textContent = T(el.getAttribute("data-i18n")); });
@@ -692,5 +720,5 @@ THE SOFTWARE.
     return fallback != null ? fallback : code;
   }
 
-  window.I18N = { lang, T, Tstatus, Ttpl, Ttrans, applyI18n, initLangSelect };
+  window.I18N = { lang, T, Tstatus, Ttpl, Tlen, Ttrans, applyI18n, initLangSelect };
 })();

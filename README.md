@@ -187,8 +187,8 @@ The **Summary settings** card picks the structure of the summary — one per mee
 - **Retrospective / review** — what went well, what didn't, root causes, improvement
   action items mapped to the problems they fix.
 
-Summary length is fixed at a sensible medium; each session remembers which template
-produced its summary.
+Pick a summary length (short, medium or long); each session remembers which template
+and length produced its summary.
 
 Click **↻ Regenerate summary** on any finished session (current or in History) to re-run with
 a different template — no re-transcription.

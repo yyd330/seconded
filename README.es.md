@@ -125,7 +125,7 @@ La tarjeta **Ajustes del resumen** elige la estructura del resumen — una por t
 - **Entrevista** — candidato / invitado / investigación de usuarios: temas y respuestas en los propios términos del entrevistado, citas destacadas, observaciones, seguimiento.
 - **Retrospectiva / revisión** — qué funcionó, qué no, causas raíz, acciones de mejora vinculadas a los problemas que resuelven.
 
-La longitud del resumen está fijada en un tamaño medio razonable; cada sesión recuerda qué plantilla generó su resumen.
+Puedes elegir la longitud del resumen (corta, media o larga); cada sesión recuerda qué plantilla y longitud generaron su resumen.
 
 Pulsa **↻ Regenerar resumen** en cualquier sesión terminada (actual o del historial) para volver a generarlo con otra plantilla — sin volver a transcribir.
 

@@ -72,6 +72,7 @@ from diarize import SpeakerSegment, assign_speakers, diarize
 import summarize as _summarize_mod
 from summarize import summarize, LMSTUDIO_TIMEOUT
 import report
+import tiers
 import translate as _translate_mod
 
 SR = 16000
@@ -86,6 +87,9 @@ LIVE_MODE = "final"
 # same pass; the post-meeting wait shrinks to tail + diarization + summary).
 INCREMENTAL = True
 DIAR_BACKEND = os.environ.get("DIAR_BACKEND", "ecapa")  # ecapa | resemblyzer
+# model bundle tier in use ("off" = today's per-flag defaults; see tiers.py
+# and issue #1). Set from --tier / SECONDED_TIER in the main block.
+ACTIVE_TIER = "off"
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s",
                     datefmt="%H:%M:%S")
@@ -902,6 +906,17 @@ def api_templates():
     })
 
 
+@app.route("/api/tiers")
+def api_tiers():
+    """Model-bundle tiers (issue #1): registry + detected hardware + which
+    tier this server is running. The live-path models behind most slots land
+    in later phases; this endpoint lets tooling/UI stay ahead of them."""
+    hw = tiers.detect_hardware()
+    return jsonify({"hardware": hw, "suggested": tiers.auto_tier(hw),
+                    "active": ACTIVE_TIER,
+                    "tiers": [tiers.describe(t) for t in tiers.TIER_ORDER]})
+
+
 @app.route("/api/settings", methods=["POST"])
 def api_settings():
     """Save summary template/length for the current session (applied on next run/regen)."""
@@ -1548,6 +1563,37 @@ def _lan_ip() -> str:
         s.close()
 
 
+def _apply_tier(args):
+    """Resolve --tier against the bundle registry (issue #1) and apply the
+    slots whose backend is already wired; 'off' keeps today's per-flag
+    behavior. Pending slots are only announced, never silently swapped."""
+    global ACTIVE_TIER
+    hw = tiers.detect_hardware()
+    suggested = tiers.auto_tier(hw)
+    mem = "?" if hw["mem_gb"] is None else hw["mem_gb"]
+    if args.tier == "off":
+        ACTIVE_TIER = "off"
+        log.info("hardware: %s GB RAM, gpu=%s, %s cores — suggested tier '%s' "
+                 "(--tier off keeps today's models; see GET /api/tiers)",
+                 mem, hw["gpu"], hw["cores"], suggested)
+        return
+    tid = suggested if args.tier == "auto" else args.tier
+    ACTIVE_TIER = tid
+    b = tiers.bundle(tid)
+    log.info("model tier: %s — %s", b["label"], b["desc"])
+    for slot, m in b["slots"].items():
+        log.info("  %-9s %s [%s]%s", slot, m["id"], m["license"],
+                 "" if m["ready"] else "  (backend pending)")
+    fa = b["slots"]["final_asr"]
+    if (fa["ready"] and engine.backend_name == fa.get("backend")
+            and not args.asr_model and not os.environ.get("ASR_MODEL")):
+        engine.model_id = fa["id"]
+        log.info("final ASR model from tier: %s", engine.model_id)
+    if not b["slots"]["llm"]["ready"]:
+        log.info("llm slot: bundled weights pending — using configured "
+                 "endpoint %s (%s)", _summarize_mod.LMSTUDIO_URL, _summarize_mod.MODEL)
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--file", help="run pipeline on a local audio file instead of streaming")
@@ -1579,6 +1625,11 @@ if __name__ == "__main__":
     ap.add_argument("--summary-model",
                     default=os.environ.get("SUMMARY_MODEL"),
                     help="model name the summary backend expects")
+    ap.add_argument("--tier", choices=["off", "auto"] + list(tiers.TIER_ORDER),
+                    default=os.environ.get("SECONDED_TIER", "off"),
+                    help="model bundle tier (see tiers.py / issue #1): auto = pick from "
+                         "detected hardware; off = today's per-flag defaults (default). "
+                         "Env: SECONDED_TIER.")
     ap.add_argument("--auth-token",
                     default=os.environ.get("SECONDED_TOKEN") or None,
                     help="require this access token for every request (env SECONDED_TOKEN). "
@@ -1604,6 +1655,7 @@ if __name__ == "__main__":
     engine.configure(backend=args.asr_backend, model=args.asr_model,
                      aligner=args.asr_aligner, device=args.asr_device)
     _summarize_mod.configure(url=args.summary_url, model=args.summary_model)
+    _apply_tier(args)
     log.info("ASR: %s", engine.description)
     log.info("Summary: %s @ %s", _summarize_mod.MODEL, _summarize_mod.LMSTUDIO_URL)
 

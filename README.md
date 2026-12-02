@@ -64,6 +64,9 @@ Notes:
 - `summarize.py` — summarizer for any OpenAI-compatible backend: 7 templates,
   language detection & output-language rules
 - `report.py` — Markdown/PDF rendering of transcript + summary (CJK-safe fonts)
+- `tiers.py` — model bundle registry + hardware auto-detection for the tiered
+  real-time pipeline ([issue #1](https://github.com/yyd330/seconded/issues/1));
+  also generates `NOTICES.md` (model licenses)
 - `static/index.html` — the web UI (dark theme): live subtitles, capture controls, uploads,
   session history, downloads
 - `static/i18n.js` — UI translations (English / 简体中文 / 繁體中文 / Español)
@@ -206,11 +209,12 @@ a different template — no re-transcription.
 | `--asr-device cpu\|cuda` | ASR device | default: `cpu` |
 | `--summary-url URL` | OpenAI-compatible chat-completions URL | e.g. `http://localhost:1234/v1/chat/completions` |
 | `--summary-model NAME` | model name the summary backend expects | any loaded model |
+| `--tier off\|auto\|minimum\|balanced\|best` | apply a model bundle tier (see *Model tiers*) | default: `off` (per-flag models) |
 | `--auth-token TOKEN` | require this token on every request (see *Security*) | unset = no auth (default) |
 
 Equivalent env vars (same defaults): `ASR_BACKEND`, `ASR_MODEL`, `ASR_ALIGNER`,
 `ASR_DEVICE`, `SUMMARY_API_URL`, `SUMMARY_MODEL`, `SUMMARY_TIMEOUT`,
-`SUMMARIZE_MAX_TOKENS`, `SUMMARIZE_MAX_CHARS`, `SECONDED_TOKEN`.
+`SUMMARIZE_MAX_TOKENS`, `SUMMARIZE_MAX_CHARS`, `SECONDED_TOKEN`, `SECONDED_TIER`.
 (`LM_STUDIO_URL` / `LM_STUDIO_MODEL` / `LM_STUDIO_TIMEOUT` still work as legacy aliases.)
 
 ### Choosing models — examples
@@ -233,6 +237,27 @@ pointed at LM Studio (port 1234) the pinned model is auto-loaded via `lms`;
 other backends must already have the model resident (a clear error is raised
 if not). Reasoning models are handled: `reasoning_content` is used when
 `content` comes back empty.
+
+### Model tiers (in progress — design: [issue #1](https://github.com/yyd330/seconded/issues/1))
+
+Three hardware-scaled model bundles — ⚡ Minimum (~4 GB), ⚖️ Balanced (~7 GB,
+recommended), 👑 Best (16 GB+/GPU) — are registered in `tiers.py`, together with
+their license bookkeeping (`NOTICES.md`, regenerate with `python tiers.py`).
+Startup probes RAM/GPU/cores and logs the suggested tier; `GET /api/tiers`
+serves the whole registry + detection as JSON.
+
+```bash
+python server.py --tier auto        # apply the bundle detected for this machine
+python server.py --tier balanced    # or pin one explicitly (env SECONDED_TIER)
+```
+
+Today a tier applies only slots whose backend is already wired — the
+post-meeting ASR slot (`Qwen3-ASR-0.6B` on Balanced, `1.7B` on Best); an
+explicit `--asr-model` / `ASR_MODEL` always wins, and every other model stays
+as configured above. The streaming live-ASR, resident translator and voice
+slots are declared and license-audited but marked *(backend pending)* — they
+land in issue #1's later phases (streaming ASR → streaming translation/TTS →
+voice profiles/dubbing).
 
 ## Performance (measured on default models, CPU ASR)
 | Step | Speed |

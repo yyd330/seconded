@@ -72,8 +72,10 @@ def _m(model_id: str, license: str, *, approx_mb: int | None = None,
             "ready": ready, "backend": backend, "note": note, "alt": alt}
 
 
-_TURBO_LLM = ("Point SUMMARY_API_URL/SUMMARY_MODEL at any OpenAI-compatible "
-              "server (llama.cpp, LM Studio, vLLM, Ollama /v1) — works today")
+_TURBO_LLM = ("Point SECONDED_LLM_URL (or SUMMARY_API_URL) at any "
+              "OpenAI-compatible server (llama.cpp, LM Studio, vLLM, Ollama "
+              "/v1) — works today; --llm-launch GGUF boots a resident "
+              "llama-server here")
 
 TIER_META = {
     "minimum": {"label": "⚡ Minimum", "ram_gb": 4,
@@ -97,7 +99,8 @@ TIERS = {
             "llm": _m("Qwen/Qwen3.5-2B Q4_K_M", "Apache-2.0", approx_mb=1400,
                       note=_TURBO_LLM + "; 0.8B 'turbo' option for very weak CPUs"),
             "tts": _m("OpenMoss/Ming-3.0-tts-0.5B int8", "MIT", approx_mb=600,
-                      note="server-side streaming TTS (phase 3)"),
+                      note="server-side TTS wired via --tts-backend (issue #3); "
+                           "bundled weights pending"),
         },
     },
     "balanced": {
@@ -116,7 +119,8 @@ TIERS = {
             "llm": _m("Qwen/Qwen3.5-4B Q4_K_M", "Apache-2.0", approx_mb=2600,
                       note=_TURBO_LLM),
             "tts": _m("OpenMoss/Ming-3.0-tts-0.5B fp16", "MIT", approx_mb=1100,
-                      note="Kokoro-82M (Apache-2.0) for instant previews (phase 3)"),
+                      note="Kokoro-82M (Apache-2.0) for instant previews; "
+                           "backends wired via --tts-backend (issue #3)"),
         },
     },
     "best": {
@@ -131,7 +135,8 @@ TIERS = {
             "llm": _m("Qwen/Qwen3.5-9B Q4_K_M", "Apache-2.0", approx_mb=5500,
                       note=_TURBO_LLM + " — 'your own big local model' is a first-class option"),
             "tts": _m("Qwen/Qwen3-TTS-12Hz-1.7B-Base", "Apache-2.0", approx_mb=3400,
-                      note="voice-preserving dubbing via enrolled profiles (phase 3/4)"),
+                      note="voice-preserving dubbing via enrolled profiles "
+                           "(issues #3/#4)"),
         },
     },
 }

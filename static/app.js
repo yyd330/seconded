@@ -34,6 +34,8 @@ function connect(){
   es.addEventListener('utterance', e => onUtterance(JSON.parse(e.data)));
   es.addEventListener('final',  e => renderFinal(JSON.parse(e.data)));
   es.addEventListener('translation',     e => onTranslationEvent(JSON.parse(e.data)));
+  es.addEventListener('utterance_translated', e => onTranslationEvent(JSON.parse(e.data)));
+  es.addEventListener('tts_ready',      e => onTtsReady(JSON.parse(e.data)));
   es.addEventListener('translation_off', e => onTranslationOff(JSON.parse(e.data)));
   es.onerror = () => {};
 }
@@ -182,6 +184,7 @@ async function toggleTranslation(){
     try { localStorage.setItem('ma_trans', JSON.stringify({source, target})); } catch(e){}
     transState.saved = {source, target};
     showTransUI(true);
+    enableDubIfVoice();
   } else {
     await api('/api/translate', {enabled: false});
     transState.cfg = null;
@@ -234,10 +237,41 @@ function onTranslationOff(d){
   setStatus(d.reason === 'errors' ? T('trans_off_errors') : T('trans_off_backend') + (d.reason || ''));
 }
 
+// ---------- server-side dubbing (issue #3, translated voice from the server) ----------
+const dub = { configured:false, on:false, q:[], playing:false, heard:new Set() };
+
+async function loadDub(){
+  try {
+    const d = await (await fetch('/api/tts')).json();
+    dub.configured = !!d.backend || (d.configured && d.configured !== 'off');
+    dub.on = !!d.enabled;
+  } catch(e){}
+}
+
+function onTtsReady(d){
+  if (!d || !d.url || !dub.on || !transState.voice) return;
+  if (dub.heard.has(d.url)) return;      // SSE replay on reconnect: no double play
+  if (dub.heard.size > 2000) dub.heard.clear();
+  dub.heard.add(d.url);
+  dub.q.push(d.url);
+  pumpDub();
+}
+
+function pumpDub(){
+  if (dub.playing || !dub.q.length) return;
+  dub.playing = true;
+  const a = new Audio(dub.q.shift());
+  a.onended = a.onerror = () => { dub.playing = false; pumpDub(); };
+  a.play().catch(() => { dub.playing = false; dub.q.length = 0; });
+}
+
+function stopDub(){ dub.q.length = 0; dub.playing = false; }
+
 // ---------- spoken translation (browser speechSynthesis, fully local) ----------
 function transVoiceLang(target){ return target === 'zh-TW' ? 'zh-TW' : (target === 'zh' ? 'zh-CN' : target); }
 
 function speakTranslation(text, target){
+  if (dub.on) return;   // the server already dubbed this sentence
   if (!('speechSynthesis' in window)) return;
   const u = new SpeechSynthesisUtterance(text);
   u.lang = transVoiceLang(target);
@@ -246,16 +280,27 @@ function speakTranslation(text, target){
   speechSynthesis.speak(u);
 }
 
-function toggleTransVoice(){
+async function toggleTransVoice(){
   transState.voice = !transState.voice;
   try { localStorage.setItem('ma_trans_voice', transState.voice ? '1' : '0'); } catch(e){}
-  if (!transState.voice) stopTransVoice();
+  if (!transState.voice){ stopTransVoice(); }
   else if ('speechSynthesis' in window) speechSynthesis.getVoices();  // warm voice list
-  paintTransUI(true);
+  if (dub.configured){
+    // ask the server to synthesize the translated speech for this session
+    try {
+      const r = await fetch('/api/tts', {method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({enabled: transState.voice})});
+      const d = await r.json().catch(()=>({}));
+      dub.on = r.ok && d.enabled === true;
+    } catch(e){ dub.on = false; }
+    if (!dub.on) stopDub();
+  }
+  paintTransUI(!!transState.cfg);
 }
 
 function stopTransVoice(){
   if ('speechSynthesis' in window) speechSynthesis.cancel();
+  stopDub();
 }
 
 // ---------- sidebar: session list ----------
@@ -858,6 +903,6 @@ refreshPermBanner();
 loadSettings();
 loadSidebar();
 transState.voice = transVoicePref();
-loadTranslation();
+loadDub().then(()=>loadTranslation());
 if (navigator.mediaDevices && navigator.mediaDevices.addEventListener)
   navigator.mediaDevices.addEventListener('devicechange', listMicDevices);

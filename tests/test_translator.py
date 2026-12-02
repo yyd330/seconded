@@ -1,0 +1,282 @@
+#!/usr/bin/env python3
+"""Unit tests for translator.py / tts.py / translate.py slot plumbing (issue #3).
+
+Covers: sentence splitting of streamed decode, rolling translation context,
+failure cutoff, SSE streaming parse, LLM slot endpoint resolution, the TTS
+backends and dispatch, and the server dubbing wiring (/api/tts + tts_ready).
+No models, no network. Run with: python tests/test_translator.py
+"""
+import os
+import sys
+import time
+
+import numpy as np
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import translate
+import translator
+import tts
+
+
+# ------------------------------------------------------------------ splitter
+
+def test_sentence_splitter():
+    print("Testing sentence splitter...")
+    sp = translator.SentenceSplitter()
+    assert sp.feed("Hello ") == []
+    assert sp.feed("there. Ho") == ["Hello there."]
+    assert sp.feed("w are you? fine") == ["How are you?"]
+    assert sp.flush() == "fine"
+    zh = translator.SentenceSplitter()
+    assert zh.feed("你好。接下") == ["你好。"]
+    assert zh.flush() == "接下"
+    # long un-punctuated runs cut at word boundaries to unblock TTS
+    lg = translator.SentenceSplitter()
+    out = lg.feed("word " * 60)
+    assert out and all(len(s) <= translator._HICKUP_CHARS for s in out)
+    print("  OK")
+
+
+# ------------------------------------------------------------------ translator
+
+def test_streaming_translator_context_and_results():
+    print("Testing streaming translator rolling context...")
+    prompts, results, spoken = [], [], []
+
+    def fake_chat(messages, emit=None):
+        prompts.append(messages[1]["content"])
+        out = f"trad {len(prompts)}"
+        if emit:
+            for part in out.split():
+                emit(part + ".")           # simulate streaming sentences
+        return out
+
+    tr = translator.StreamingTranslator(
+        target="es", chat=fake_chat,
+        on_result=lambda utt, text, sents: results.append((utt["text"], text, list(sents))),
+        on_sentence=lambda s, utt: spoken.append(s))
+    for i in range(3):
+        tr.feed({"text": f"utterance number {i}", "start": float(i)})
+    deadline = time.time() + 10
+    while len(results) < 3 and time.time() < deadline:
+        time.sleep(0.05)
+    tr.stop()
+    assert len(results) == 3, results
+    assert results[0][1] == "trad 1"
+    # rolling context: turns 2 and 3 carry the previous pairs
+    assert "trad 1" in prompts[1] and "utterance number 0" in prompts[1]
+    assert "trad 2" in prompts[2]
+    # first turn has no context preamble
+    assert "Translation memory" not in prompts[0]
+    assert spoken and spoken[0].endswith(".")
+    st = tr.snapshot()
+    assert st["translated"] == 3 and st["running"] is False
+    print("  OK")
+
+
+def test_translator_failure_cutoff():
+    print("Testing translator failure cutoff...")
+    statuses = []
+
+    def boom(messages, emit=None):
+        raise RuntimeError("backend down")
+
+    tr = translator.StreamingTranslator(target="fr", chat=boom, max_failures=2,
+                                        on_status=statuses.append)
+    for i in range(6):
+        tr.feed({"text": f"hello {i}", "start": float(i)})
+    deadline = time.time() + 15
+    while "errors" not in statuses and time.time() < deadline:
+        time.sleep(0.05)
+    tr.stop(timeout=2)
+    assert "errors" in statuses, statuses
+    assert tr.snapshot()["failed"] >= 2
+    print("  OK")
+
+
+def test_no_translation_marker():
+    print("Testing [no translation] handling...")
+    results = []
+    tr = translator.StreamingTranslator(
+        target="es", chat=lambda m, emit=None: "[no translation]",
+        on_result=lambda u, t, s: results.append(t))
+    tr.feed({"text": "noise noise", "start": 0.0})
+    time.sleep(1.0)
+    tr.stop()
+    assert results == [], results
+    assert tr.snapshot()["translated"] == 0
+    print("  OK")
+
+
+# ------------------------------------------------------------------ slots
+
+def test_llm_slot_resolution():
+    print("Testing LLM slot endpoint resolution...")
+    import summarize
+    u0, m0 = translate.LLM_URL, translate.LLM_MODEL
+    try:
+        translate.LLM_URL = translate.LLM_MODEL = None
+        assert translate.chat_endpoint() == (summarize.LMSTUDIO_URL,
+                                             summarize.MODEL)
+        translate.configure_llm(url="http://box:8081/v1/chat/completions",
+                                model="seconded-llm")
+        assert translate.chat_endpoint() == ("http://box:8081/v1/chat/completions",
+                                             "seconded-llm")
+    finally:
+        translate.LLM_URL, translate.LLM_MODEL = u0, m0
+    print("  OK")
+
+
+class _FakeResp:
+    status_code = 200
+    headers = {"content-type": "text/event-stream"}
+    text = ""
+
+    def __init__(self, lines):
+        self.lines = lines
+
+    def iter_lines(self, decode_unicode=True):
+        return iter(self.lines)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+def test_chat_stream_parses_sse():
+    print("Testing chat_stream SSE parsing...")
+    real = translate.requests
+
+    class FakeRequests:
+        RequestException = Exception
+
+        def __init__(self):
+            self.payloads = []
+
+        def post(self, url, json=None, stream=None, timeout=None):
+            self.payloads.append(json)
+            return _FakeResp([
+                'data: {"choices":[{"delta":{"content":"Bu"}}]}',
+                "event-soup that must be ignored",
+                'data: {"choices":[{"delta":{"content":"eno."}}]}',
+                "data: [DONE]"])
+
+    fake = FakeRequests()
+    try:
+        translate.requests = fake
+        got = []
+        full = translate.chat_stream([{"role": "user", "content": "x"}],
+                                     got.append)
+        assert full == "Bueno." and got == ["Bu", "eno."], (full, got)
+        assert fake.payloads[0]["stream"] is True
+    finally:
+        translate.requests = real
+    print("  OK")
+
+
+def test_llama_server_cmd():
+    print("Testing llama-server command builder...")
+    cmd = translator.llama_server_cmd("~/models/m.gguf", port=9090,
+                                      model_name="slot", ctx=4096, threads=4)
+    assert cmd[0] == "llama-server" and "-m" in cmd
+    assert "9090" in cmd and "4096" in cmd and "slot" in cmd
+    assert cmd[cmd.index("-m") + 1].startswith(os.path.expanduser("~"))
+    print("  OK")
+
+
+# ------------------------------------------------------------------ TTS
+
+def test_fake_tts_backend():
+    print("Testing fake TTS backend...")
+    b = tts.FakeTTSBackend()
+    wav = b.synth("hello world, this is a test")
+    assert wav[:4] == b"RIFF" and wav[8:12] == b"WAVE"
+    import io as _io
+    import soundfile as sf
+    d, sr = sf.read(_io.BytesIO(wav))
+    assert sr == 16000 and 0.1 <= len(d) / sr <= 2.4
+    assert b.calls == ["hello world, this is a test"]
+    try:
+        b.synth("   ")
+        raise AssertionError("empty text must raise")
+    except ValueError:
+        pass
+    print("  OK")
+
+
+def test_tts_dispatch():
+    print("Testing TTS backend dispatch...")
+    assert tts.create_backend("off") is None
+    assert tts.create_backend("") is None
+    assert isinstance(tts.create_backend("fake"), tts.FakeTTSBackend)
+    assert tts.available("fake") is True
+    assert tts.available("off") is False
+    try:
+        tts.create_backend("bogus")
+        raise AssertionError("unknown kind must raise")
+    except ValueError:
+        pass
+    print("  OK")
+
+
+# ------------------------------------------------------------------ server
+
+def test_server_dubbing_wiring():
+    print("Testing server dubbing wiring...")
+    import server
+    server.app.config["TESTING"] = True
+    server.engine.load_final = lambda: None
+    c = server.app.test_client()
+
+    server._reuse_session()
+    server.TTS_BACKEND = "off"
+    r = c.get("/api/tts")
+    assert r.status_code == 200 and r.get_json()["enabled"] is False
+    r = c.post("/api/tts", json={"enabled": True})
+    assert r.status_code == 409, "enabling without backend must be 409"
+
+    server.TTS_BACKEND = "fake"
+    assert server._ensure_tts() is not None
+    r = c.post("/api/tts", json={"enabled": True})
+    assert r.get_json()["enabled"] is True
+    assert "fake" in r.get_json()["backend"]
+
+    # a translated sentence flows to the dubbing pump -> file + SSE event
+    server.session.status = "live"
+    before = len(server._TTS_FILES)
+    server._on_live_sentence("Bonjour tout le monde", {"start": 1.5, "speaker": 0})
+    deadline = time.time() + 5
+    while len(server._TTS_FILES) <= before and time.time() < deadline:
+        time.sleep(0.1)
+    assert len(server._TTS_FILES) == before + 1, "dubbing clip not produced"
+    name = list(server._TTS_FILES)[-1]     # insertion order: newest last
+    r = c.get(f"/api/tts/{name}")
+    assert r.status_code == 200 and r.mimetype == "audio/wav"
+    assert c.get("/api/tts/utt999999.wav").status_code == 404
+    evts = [e for e in server.session.events if e["event"] == "tts_ready"]
+    assert evts and evts[-1]["data"]["url"].endswith(name)
+
+    # translation off stops the streaming translator cleanly (request thread)
+    server.session.translator = None
+    c.post("/api/translate", json={"enabled": False})
+    assert c.get("/api/translate").get_json()["streaming"] is None
+
+    r = c.post("/api/tts", json={"enabled": False})
+    assert r.get_json()["enabled"] is False
+    server.TTS_BACKEND = "off"
+    server._reuse_session()
+    print("  OK")
+
+
+if __name__ == "__main__":
+    for fn in [test_sentence_splitter,
+               test_streaming_translator_context_and_results,
+               test_translator_failure_cutoff, test_no_translation_marker,
+               test_llm_slot_resolution, test_chat_stream_parses_sse,
+               test_llama_server_cmd, test_fake_tts_backend, test_tts_dispatch,
+               test_server_dubbing_wiring]:
+        fn()
+    print("\nAll translator/TTS tests passed.")

@@ -21,8 +21,9 @@ jobs:
           python tests/test_summarize.py
           python tests/test_session.py
           python tests/test_live.py
+          python tests/test_translator.py
           python tests/test_tiers.py
           python -m pytest tests/test_translate.py tests/test_report.py -q
       - name: Syntax check
         run: |
-          python -m py_compile server.py summarize.py asr_engine.py report.py diarize.py translate.py tiers.py live.py
+          python -m py_compile server.py summarize.py asr_engine.py report.py diarize.py translate.py tiers.py live.py translator.py tts.py

@@ -25,11 +25,14 @@ Reuses summarize.py's backend plumbing (URL, model, transient-failure retries,
 reasoning-model quirks) and language tables. Translation follows the summary
 backend: point SUMMARY_API_URL / SUMMARY_MODEL (or the CLI flags) at any
 OpenAI-compatible /v1/chat/completions endpoint and translation uses it too.
+A dedicated translation/LLM slot can override it via SECONDED_LLM_URL /
+SECONDED_LLM_MODEL (issue #3's per-slot Custom/Advanced mode).
 
 Concurrency: local single-slot backends answer 429 when busy. A semaphore
 caps in-flight translation requests (TRANSLATE_MAX_CONCURRENCY, default 2 —
 room for one translation while a summary generation runs).
 """
+import json
 import logging
 import os
 import threading
@@ -80,10 +83,32 @@ _sem = threading.Semaphore(TRANSLATE_MAX_CONCURRENCY)
 _send_reasoning_off = True
 _reasoning_off_lock = threading.Lock()
 
+# ---------------------------------------------------------------- LLM slot
+# The translation slot (issue #3 Custom/Advanced mode) may point at its own
+# OpenAI-compatible server — e.g. a resident llama.cpp/llama-server kept warm
+# for low-latency streaming — independently of the summary backend. Unset
+# falls back to SUMMARY_API_URL / SUMMARY_MODEL (today's behavior).
+LLM_URL = os.environ.get("SECONDED_LLM_URL") or None
+LLM_MODEL = os.environ.get("SECONDED_LLM_MODEL") or None
+
+
+def configure_llm(url: str = None, model: str = None):
+    global LLM_URL, LLM_MODEL
+    if url:
+        LLM_URL = url
+    if model:
+        LLM_MODEL = model
+
+
+def chat_endpoint():
+    """(url, model) the translation slot actually talks to."""
+    return (LLM_URL or _s.LMSTUDIO_URL, LLM_MODEL or _s.MODEL)
+
 
 def is_available() -> bool:
-    """A text backend is configured (translation reuses the summary backend)."""
-    return bool(_s.LMSTUDIO_URL and _s.MODEL)
+    """A text backend is configured (translation slot, else summary backend)."""
+    url, model = chat_endpoint()
+    return bool(url and model)
 
 
 def _prompt(source: str, target_code: str) -> str:
@@ -127,7 +152,8 @@ def translate(text: str, source: str = "auto", target: str = "en") -> "str | Non
             {"role": "system", "content": _prompt(source, target)},
             {"role": "user", "content": text},
         ]
-        base = {"model": _s.MODEL, "messages": messages,
+        _url, model = chat_endpoint()
+        base = {"model": model, "messages": messages,
                 "max_tokens": TRANSLATE_MAX_TOKENS, "temperature": 0.2}
         try:
             if _send_reasoning_off:
@@ -154,9 +180,11 @@ class _ReasoningParamRejected(Exception):
 
 
 def _post(payload: dict) -> dict:
-    """One chat completion; maps a 400 naming 'reasoning' to a retry signal."""
+    """One chat completion on the translation slot; maps a 400 naming
+    'reasoning' to a retry signal."""
+    url, _model = chat_endpoint()
     try:
-        r = requests.post(_s.LMSTUDIO_URL, json=payload, timeout=TRANSLATE_TIMEOUT)
+        r = requests.post(url, json=payload, timeout=TRANSLATE_TIMEOUT)
     except requests.exceptions.RequestException as e:
         raise RuntimeError(f"translation backend unreachable: {e}")
     if r.status_code == 400 and "reasoning" in r.text.lower():
@@ -165,3 +193,74 @@ def _post(payload: dict) -> dict:
         raise RuntimeError(f"translation backend returned {r.status_code}: "
                            f"{r.text[:200]}")
     return r.json()
+
+
+def chat_stream(messages, on_token, max_tokens: int = None,
+                temperature: float = 0.2, timeout: int = None) -> str:
+    """Streaming chat completion on the LLM slot: calls on_token(text_delta)
+    per decoded chunk as the model writes and returns the full text. Lets the
+    live translator start speaking a sentence before the whole utterance is
+    done (issue #3). Backends that ignore `stream` (plain JSON answer) are
+    handled: the text arrives as one token.
+
+    Raises RuntimeError on transport/HTTP errors (caller decides retries).
+    """
+    global _send_reasoning_off
+    url, model = chat_endpoint()
+    base = {"model": model, "messages": messages, "stream": True,
+            "max_tokens": max_tokens or TRANSLATE_MAX_TOKENS,
+            "temperature": temperature}
+
+    def _open(payload):
+        try:
+            r = requests.post(url, json=payload, stream=True,
+                              timeout=timeout or TRANSLATE_TIMEOUT)
+        except requests.exceptions.RequestException as e:
+            raise RuntimeError(f"translation backend unreachable: {e}")
+        if r.status_code == 400 and "reasoning" in r.text.lower():
+            raise _ReasoningParamRejected()
+        return r
+
+    try:
+        if _send_reasoning_off:
+            r = _open({"reasoning": {"effort": "none"}, **base})
+        else:
+            r = _open(dict(base))
+    except _ReasoningParamRejected:
+        with _reasoning_off_lock:
+            _send_reasoning_off = False
+        log.info("backend rejected the reasoning param; streaming without it")
+        try:
+            r = _open(dict(base))
+        except _ReasoningParamRejected as e:
+            raise RuntimeError("translation backend returned 400 twice") from e
+    with r:
+        full = []
+
+        def emit(piece: str):
+            if piece:
+                full.append(piece)
+                on_token(piece)
+
+        ctype = (r.headers.get("content-type") or "").lower()
+        if "text/event-stream" not in ctype:
+            # non-streaming backend: one JSON body
+            if r.status_code != 200:
+                raise RuntimeError(f"translation backend returned {r.status_code}: "
+                                   f"{r.text[:200]}")
+            emit(_s._extract_text(r.json()))
+            return "".join(full)
+        if r.status_code != 200:
+            raise RuntimeError(f"translation backend returned {r.status_code}")
+        for raw in r.iter_lines(decode_unicode=True):
+            if not raw or not raw.startswith("data:"):
+                continue
+            chunk = raw[5:].strip()
+            if chunk == "[DONE]":
+                break
+            try:
+                delta = json.loads(chunk)["choices"][0].get("delta", {})
+            except (ValueError, KeyError, IndexError):
+                continue
+            emit(delta.get("content") or "")
+        return "".join(full)

@@ -49,6 +49,7 @@ import itertools
 import json
 import logging
 import os
+import queue
 import re
 import signal
 import shutil
@@ -65,7 +66,7 @@ from datetime import datetime
 
 import numpy as np
 import soundfile as sf
-from flask import Flask, Response, jsonify, request
+from flask import Flask, Response, jsonify, request, send_file
 
 from asr_engine import ASREngine, BACKENDS
 from diarize import SpeakerSegment, assign_speakers, diarize, load_embedder
@@ -75,6 +76,8 @@ from summarize import summarize, LMSTUDIO_TIMEOUT
 import report
 import tiers
 import translate as _translate_mod
+import translator as _translator_mod
+import tts as _tts_mod
 
 SR = 16000
 LIVE_WINDOW_S = 12      # rolling window for live subtitles (demo mode)
@@ -93,6 +96,10 @@ DIAR_BACKEND = os.environ.get("DIAR_BACKEND", "ecapa")  # ecapa | resemblyzer
 # Overridable with --live-backend / env SECONDED_LIVE_BACKEND + LIVE_ASR_MODEL.
 LIVE_BACKEND = (os.environ.get("SECONDED_LIVE_BACKEND") or "off").lower()
 LIVE_ASR_MODEL = os.environ.get("LIVE_ASR_MODEL") or None
+# Server-side TTS for translated speech (issue #3): off | sherpa | http | fake
+TTS_BACKEND = (os.environ.get("SECONDED_TTS_BACKEND") or "off").lower()
+TTS_MODEL = os.environ.get("SECONDED_TTS_MODEL") or None
+TTS_URL = os.environ.get("SECONDED_TTS_URL") or None
 # model bundle tier in use ("off" = today's per-flag defaults; see tiers.py
 # and issue #1). Set from --tier / SECONDED_TIER in the main block.
 ACTIVE_TIER = "off"
@@ -228,6 +235,10 @@ class Session:
         # streaming live pipeline (issue #2, live.LivePipeline) while status
         # is live; stopped + readied on end/cancel/reset (see _reuse_session)
         self.live = None
+        # streaming translator (issue #3) consuming live utterances; tts_enabled
+        # gates server-side dubbing audio for this session
+        self.translator = None
+        self.tts_enabled = False
 
     def push(self, pcm_bytes: bytes):
         self.push_arr(np.frombuffer(pcm_bytes, dtype=np.int16)
@@ -267,6 +278,12 @@ def _reuse_session():
             session.live.stop(flush=False)
         except Exception:
             log.debug("live pipeline stop failed", exc_info=True)
+    if session.translator is not None:
+        try:
+            session.translator.stop()
+        except Exception:
+            log.debug("translator stop failed", exc_info=True)
+    _TTS_FILES.clear()
     session.__init__()
     session.summary_template, session.summary_length = tpl, ln
 
@@ -351,8 +368,11 @@ def translation_loop():
 
 def _restart_translation():
     """(Re)start the translation daemon after the ASR worker (re)starts; the
-    worker exits with the session, and so must its translator."""
+    worker exits with the session, and so must its translator. Sessions with
+    the streaming pipeline translate per utterance instead (issue #3)."""
     if not (session.trans_config and session.status == "live"):
+        return
+    if session.live is not None:
         return
     if session.trans_thread and session.trans_thread.is_alive():
         return
@@ -378,6 +398,9 @@ def _on_live_utterance(utt: dict):
     with session.lock:
         session.committed.append(dict(utt))
     sse_broadcast("utterance", utt)
+    tr = session.translator
+    if tr is not None:
+        tr.feed(utt)           # streaming translation lane (issue #3)
 
 
 def _start_live_pipeline():
@@ -408,6 +431,133 @@ def _start_live_pipeline():
              "online" if tracker else "off")
     sse_broadcast("status", {"msg": f"live ASR: {backend.description}"})
     return pl
+
+
+# ------------------------------------------- live translation + dubbing lane
+
+_TTS = None                                  # resident _tts_mod backend
+_TTS_LOCK = threading.Lock()
+_TTS_FILES: dict = {}                        # served name -> wav path (live session)
+_TTS_SEQ = itertools.count(1)
+_tts_q: "queue.Queue" = queue.Queue(maxsize=64)
+_tts_thread = None
+
+
+def _ensure_tts():
+    """Load the configured server TTS backend once (issue #3). Returns None
+    when it is off or broken; a broken backend never sinks a meeting."""
+    global _TTS
+    with _TTS_LOCK:
+        if _TTS is None and TTS_BACKEND not in ("", "off", "none"):
+            try:
+                b = _tts_mod.create_backend(TTS_BACKEND, model=TTS_MODEL,
+                                            url=TTS_URL)
+                b.load()
+                _TTS = b
+                log.info("server TTS on: %s", b.description)
+            except Exception as e:
+                log.warning("server TTS unavailable: %s", e)
+                sse_broadcast("status", {"msg": f"server TTS unavailable: {e}"})
+    return _TTS
+
+
+def _voice_for(speaker: int):
+    """Voice a dubbed sentence is spoken with. Issue #4 plugs enrolled voice
+    profiles in here; stock/None until then."""
+    return None
+
+
+def _tts_pump():
+    """Serialized TTS worker: translate-sentence -> wav -> clients. Lives
+    while the session is live; exits quietly afterwards."""
+    fails = 0
+    while True:
+        try:
+            sentence, t0, spk = _tts_q.get(timeout=0.5)
+        except queue.Empty:
+            if session.status != "live":
+                return
+            continue
+        if not (session.tts_enabled and _TTS is not None):
+            continue
+        try:
+            wav = _TTS.synth(sentence, voice=_voice_for(spk))
+            fails = 0
+        except Exception as e:
+            fails += 1
+            log.warning("TTS synth failed: %s", e)
+            if fails >= 3:
+                session.tts_enabled = False
+                sse_broadcast("status", {"msg": f"server TTS disabled: {e}"})
+                return
+            continue
+        name = f"utt{next(_TTS_SEQ)}.wav"
+        d = os.path.join(tempfile.gettempdir(), "seconded-tts")
+        os.makedirs(d, exist_ok=True)
+        path = os.path.join(d, name)
+        with open(path, "wb") as f:
+            f.write(wav)
+        _TTS_FILES[name] = path
+        sse_broadcast("tts_ready", {"url": f"/api/tts/{name}", "t": t0,
+                                    "speaker": spk, "text": sentence})
+
+
+def _on_live_sentence(sentence: str, utt: dict):
+    """Sentence lane: as the translator streams sentences, dub them (TTS off
+    unless the session enabled it and a server backend is configured)."""
+    global _tts_thread
+    if _TTS is None or not session.tts_enabled:
+        return
+    try:
+        _tts_q.put_nowait((sentence, utt.get("start"), utt.get("speaker", -1)))
+    except queue.Full:
+        return
+    if _tts_thread is None or not _tts_thread.is_alive():
+        _tts_thread = threading.Thread(target=_tts_pump, daemon=True,
+                                       name="tts-out")
+        _tts_thread.start()
+
+
+def _on_live_translation(utt: dict, text: str, sentences: list):
+    cfg = session.trans_config
+    if not cfg:
+        return
+    sse_broadcast("utterance_translated", {
+        "t": utt.get("start"), "text": text, "source_text": utt.get("text"),
+        "speaker": utt.get("speaker", -1), "target": cfg.get("target")})
+
+
+def _on_translator_status(msg: str):
+    if msg == "errors":
+        cfg = session.trans_config or {}
+        with session.lock:
+            session.trans_config = None
+        session.translator = None      # worker thread already exited itself
+        sse_broadcast("translation_off", {"reason": "errors",
+                                          "target": cfg.get("target")})
+    else:
+        sse_broadcast("status", {"msg": msg})
+
+
+def _ensure_live_translator():
+    """Start the streaming translator when live translation is on AND the
+    session runs the streaming pipeline; block-based translation_loop keeps
+    serving sessions without the pipeline."""
+    if not (session.trans_config and session.status == "live"
+            and session.live is not None and session.translator is None):
+        return
+    cfg = dict(session.trans_config)
+    try:
+        session.translator = _translator_mod.StreamingTranslator(
+            source=cfg.get("source", "auto"), target=cfg["target"],
+            on_result=_on_live_translation, on_sentence=_on_live_sentence,
+            on_status=_on_translator_status)
+    except ValueError as e:
+        sse_broadcast("status", {"msg": f"live translation unavailable: {e}"})
+        return
+    log.info("streaming translator on: %s -> %s", cfg.get("source", "auto"),
+             cfg.get("target"))
+    sse_broadcast("status", {"msg": "live translation: streaming per utterance"})
 
 
 def worker_loop():
@@ -936,6 +1086,7 @@ def start():
                 session.worker_done.clear()
                 threading.Thread(target=worker_loop, daemon=True).start()
                 _restart_translation()
+                _ensure_live_translator()
         except Exception as e:
             log.exception("boot failed")
             session.status = "error"
@@ -1054,27 +1205,64 @@ def api_translate():
         return jsonify({"enabled": bool(session.trans_config),
                         "config": session.trans_config,
                         "available": _translate_mod.is_available(),
+                        "streaming": (session.translator.snapshot()
+                                      if session.translator else None),
                         "targets": [{"id": k, "name": v}
                                     for k, v in _translate_mod.TARGET_LANGUAGES.items()]})
     data = request.get_json(silent=True) or {}
-    with session.lock:
-        if not data.get("enabled"):
+    if not data.get("enabled"):
+        with session.lock:
             session.trans_config = None
-            return jsonify({"ok": True, "enabled": False})
-        target = data.get("target")
-        if target not in _translate_mod.TARGET_LANGUAGES:
-            return jsonify({"error": f"unsupported target language: {target}"}), 400
-        if not _translate_mod.is_available():
-            return jsonify({"error": "no text backend configured for translation"}), 409
-        source = data.get("source") or "auto"
-        if source != "auto" and source not in _translate_mod.TARGET_LANGUAGES:
-            return jsonify({"error": f"unsupported source language: {source}"}), 400
+            tr, session.translator = session.translator, None
+        if tr is not None:
+            tr.stop(timeout=3)      # request thread: joining is fine here
+        return jsonify({"ok": True, "enabled": False})
+    target = data.get("target")
+    if target not in _translate_mod.TARGET_LANGUAGES:
+        return jsonify({"error": f"unsupported target language: {target}"}), 400
+    if not _translate_mod.is_available():
+        return jsonify({"error": "no text backend configured for translation"}), 409
+    source = data.get("source") or "auto"
+    if source != "auto" and source not in _translate_mod.TARGET_LANGUAGES:
+        return jsonify({"error": f"unsupported source language: {source}"}), 400
+    with session.lock:
         if not session.trans_config or session.trans_config.get("target") != target:
             session.trans_done = 0        # new target: re-translate from the top
             session.trans_fail = 0
         session.trans_config = {"source": source, "target": target}
     _restart_translation()
+    _ensure_live_translator()
     return jsonify({"ok": True, "enabled": True, "config": session.trans_config})
+
+
+@app.route("/api/tts", methods=["GET", "POST"])
+def api_tts():
+    """Server-side dubbing audio (issue #3): GET reads state, POST
+    {"enabled": bool} toggles synthesis for this session. Requires the server
+    to run with --tts-backend (browser speechSynthesis remains the client-side
+    fallback when it does not)."""
+    if request.method == "GET":
+        return jsonify({"enabled": bool(session.tts_enabled and _TTS),
+                        "configured": TTS_BACKEND,
+                        "backend": _TTS.description if _TTS else None})
+    data = request.get_json(silent=True) or {}
+    want = bool(data.get("enabled"))
+    if want:
+        if not _ensure_tts():
+            return jsonify({"error": "no server TTS configured "
+                                     "(--tts-backend sherpa|http|fake)"}), 409
+    session.tts_enabled = want
+    return jsonify({"ok": True, "enabled": want,
+                    "backend": _TTS.description if _TTS else None})
+
+
+@app.route("/api/tts/<fn>")
+def api_tts_file(fn):
+    """Serve one dubbing clip generated during the live session."""
+    path = _TTS_FILES.get(fn)
+    if not path or not os.path.isfile(path):
+        return jsonify(error="not found"), 404
+    return send_file(path, mimetype="audio/wav", max_age=3600)
 
 
 @app.route("/api/translate/text", methods=["POST"])
@@ -1761,6 +1949,30 @@ if __name__ == "__main__":
                     help="live ASR model: local sherpa model dir or HF repo id "
                          "(default: streaming zipformer bilingual zh-en; "
                          "env LIVE_ASR_MODEL)")
+    ap.add_argument("--tts-backend", choices=["off", "sherpa", "http", "fake"],
+                    default=os.environ.get("SECONDED_TTS_BACKEND", "off"),
+                    help="server-side TTS for translated speech (issue #3): "
+                         "sherpa = local sherpa TTS model dir, http = any "
+                         "OpenAI-compatible /v1/audio/speech endpoint, "
+                         "fake = test/demo tones. off (default) — clients may "
+                         "still use browser speechSynthesis. Env: SECONDED_TTS_BACKEND.")
+    ap.add_argument("--tts-model", default=os.environ.get("SECONDED_TTS_MODEL"),
+                    help="sherpa TTS model dir (env SECONDED_TTS_MODEL)")
+    ap.add_argument("--tts-url", default=os.environ.get("SECONDED_TTS_URL"),
+                    help="OpenAI-compatible /v1/audio/speech URL for the http "
+                         "TTS backend (env SECONDED_TTS_URL)")
+    ap.add_argument("--llm-url", default=os.environ.get("SECONDED_LLM_URL"),
+                    help="translation/LLM slot endpoint (OpenAI-compatible); "
+                         "defaults to the summary backend (env SECONDED_LLM_URL)")
+    ap.add_argument("--llm-model", default=os.environ.get("SECONDED_LLM_MODEL"),
+                    help="model name for the translation/LLM slot (env SECONDED_LLM_MODEL)")
+    ap.add_argument("--llm-launch", default=os.environ.get("LLM_MODEL_PATH"),
+                    help="GGUF path: start a resident llama-server for the "
+                         "translation slot and point it there (requires the "
+                         "llama-server binary; env LLM_MODEL_PATH)")
+    ap.add_argument("--llm-port", type=int,
+                    default=int(os.environ.get("LLM_PORT", "8081")),
+                    help="port for --llm-launch (env LLM_PORT, default 8081)")
     ap.add_argument("--auth-token",
                     default=os.environ.get("SECONDED_TOKEN") or None,
                     help="require this access token for every request (env SECONDED_TOKEN). "
@@ -1770,6 +1982,22 @@ if __name__ == "__main__":
     DIAR_BACKEND = args.diar_backend  # noqa: PLW0603 — module-level main block
     LIVE_BACKEND = args.live_backend  # noqa: PLW0603
     LIVE_ASR_MODEL = args.live_model  # noqa: PLW0603
+    TTS_BACKEND = args.tts_backend    # noqa: PLW0603
+    TTS_MODEL = args.tts_model        # noqa: PLW0603
+    TTS_URL = args.tts_url            # noqa: PLW0603
+    _translate_mod.configure_llm(url=args.llm_url, model=args.llm_model)
+    if args.llm_launch:
+        # bring the resident GGUF server up in the background so the UI is
+        # reachable while llama.cpp loads the weights
+        def _bring_up_llm():
+            try:
+                _proc, url = _translator_mod.launch_llama_server(
+                    args.llm_launch, port=args.llm_port)
+                _translate_mod.configure_llm(url=url, model="seconded-llm")
+                log.info("translation slot: resident llama-server at %s", url)
+            except Exception as e:
+                log.error("resident llama-server (--llm-launch) failed: %s", e)
+        threading.Thread(target=_bring_up_llm, daemon=True).start()
 
     if args.auth_token:
         AUTH_TOKEN = args.auth_token  # noqa: PLW0603 — module-level main block
@@ -1791,6 +2019,9 @@ if __name__ == "__main__":
     _apply_tier(args)
     log.info("ASR: %s", engine.description)
     log.info("Summary: %s @ %s", _summarize_mod.MODEL, _summarize_mod.LMSTUDIO_URL)
+    log.info("Translation slot: %s", " @ ".join(
+        reversed(_translate_mod.chat_endpoint())))
+    _ensure_tts()
 
     if args.file:
         # run_file loads whichever models LIVE_MODE needs; UI watches progress via SSE

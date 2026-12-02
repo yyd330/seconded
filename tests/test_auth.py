@@ -83,6 +83,17 @@ def test_nonascii_token_no_500():
     print("  OK")
 
 
+try:                          # under pytest: never leak the auth token global
+    import pytest             # into other test modules sharing the server import
+
+    @pytest.fixture(autouse=True)
+    def _clean_server_auth():
+        yield
+        server.AUTH_TOKEN = None
+except ImportError:           # standalone: python tests/test_auth.py
+    pass
+
+
 if __name__ == "__main__":
     tests = [
         test_auth_disabled_by_default,
@@ -101,5 +112,6 @@ if __name__ == "__main__":
         except Exception as e:
             print(f"  ERROR: {e}")
             failed += 1
+    server.AUTH_TOKEN = None
     print("\nAll tests passed" if failed == 0 else f"\n{failed} test(s) failed")
     sys.exit(1 if failed else 0)

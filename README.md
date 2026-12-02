@@ -71,11 +71,16 @@ Notes:
 - `tiers.py` — model bundle registry + hardware auto-detection for the tiered
   real-time pipeline ([issue #1](https://github.com/yyd330/seconded/issues/1));
   also generates `NOTICES.md` (model licenses)
+- `translator.py` — resident streaming translator (issue #3): rolling context,
+  streaming decode, sentence splitting; optional `llama-server` bring-up for a
+  GGUF in the LLM slot
+- `tts.py` — server-side TTS backends (issue #3): sherpa-onnx offline voices,
+  any OpenAI-compatible `/v1/audio/speech` endpoint, deterministic test tones
 - `static/index.html` — the web UI (dark theme): live subtitles, capture controls, uploads,
   session history, downloads
 - `static/i18n.js` — UI translations (English / 简体中文 / 繁體中文 / Español)
 - `tests/` — unit tests (no models needed): `test_summarize.py`, `test_auth.py`,
-  `test_session.py`, `test_live.py`, `test_tiers.py`;
+  `test_session.py`, `test_live.py`, `test_translator.py`, `test_tiers.py`;
   `test_smoke.py` hits a running server
 
 ## Quick start
@@ -217,12 +222,18 @@ a different template — no re-transcription.
 | `--tier off\|auto\|minimum\|balanced\|best` | apply a model bundle tier (see *Model tiers*) | default: `off` (per-flag models) |
 | `--live-backend off\|auto\|sherpa\|fake\|qwen\|faster-whisper` | streaming live transcript lane (see *Streaming live transcript*) | default: `off`; `auto` = sherpa when installed |
 | `--live-model DIR\|REPO` | sherpa model for the live lane | default: streaming zipformer zh-en |
+| `--tts-backend off\|sherpa\|http\|fake` | server-side dubbed voice for translations (see *Dubbed voice*) | default: `off` (browser voices still work) |
+| `--tts-model DIR` / `--tts-url URL` | sherpa TTS model dir / OpenAI-compatible speech endpoint | per chosen backend |
+| `--llm-url URL` + `--llm-model NAME` | translation slot on its own OpenAI-compatible server | defaults to the summary backend |
+| `--llm-launch GGUF [--llm-port N]` | start a resident llama-server for the translation slot | needs the `llama-server` binary |
 | `--auth-token TOKEN` | require this token on every request (see *Security*) | unset = no auth (default) |
 
 Equivalent env vars (same defaults): `ASR_BACKEND`, `ASR_MODEL`, `ASR_ALIGNER`,
 `ASR_DEVICE`, `SUMMARY_API_URL`, `SUMMARY_MODEL`, `SUMMARY_TIMEOUT`,
 `SUMMARIZE_MAX_TOKENS`, `SUMMARIZE_MAX_CHARS`, `SECONDED_TOKEN`, `SECONDED_TIER`,
-`SECONDED_LIVE_BACKEND`, `LIVE_ASR_MODEL`.
+`SECONDED_LIVE_BACKEND`, `LIVE_ASR_MODEL`, `SECONDED_TTS_BACKEND`,
+`SECONDED_TTS_MODEL`, `SECONDED_TTS_URL`, `SECONDED_LLM_URL`, `SECONDED_LLM_MODEL`,
+`LLM_MODEL_PATH`, `LLM_PORT`.
 (`LM_STUDIO_URL` / `LM_STUDIO_MODEL` / `LM_STUDIO_TIMEOUT` still work as legacy aliases.)
 
 ### Choosing models — examples
@@ -264,9 +275,10 @@ ASR slot (`Qwen3-ASR-0.6B` on Balanced, `1.7B` on Best) and, when the
 `sherpa-onnx` package is installed, the streaming live-ASR slot (see
 *Streaming live transcript*); an explicit `--asr-model` / `ASR_MODEL` or
 `--live-backend` always wins, and every other model stays as configured above.
-The resident translator and voice slots are declared and license-audited but
-marked *(backend pending)* — they land in issue #1's later phases (streaming
-translation/TTS → voice profiles/dubbing).
+The translation slot is wired through `--llm-url/--llm-launch` and the voice
+slot through `--tts-backend` (see *Translated text + dubbed voice*) — the
+bundled *weights* for those slots stay *(pending)* until the installer ships
+them.
 
 ### Streaming live transcript (`live.py` — [issue #2](https://github.com/yyd330/seconded/issues/2))
 
@@ -291,6 +303,38 @@ when you just want per-sentence subtitles); `sherpa` is the fast path
 (RTF ≈0.05 on CPU, bilingual zh+en). The final `live_transcript:` line and all
 downloads are unaffected. Latency benchmark on real hardware is tracked in
 issue #2; unit tests cover the pipeline with scripted backends.
+
+### Translated text + dubbed voice (issue #3)
+
+With the streaming pipeline on, **live translation switches to per-utterance
+streaming** (no flag needed — start translating in the UI): a resident LLM
+request per utterance carries the last few source→target pairs as context
+(consistent names/terms), decodes with SSE streaming, and splits sentences as
+they arrive. Each device gets the translated text in its own target language
+via the usual `translation` UI lane (`utterance_translated` events under the
+hood).
+
+If the server runs with `--tts-backend`, the translated sentences are
+**synthesized on the server** and streamed to every opted-in client
+(🔊 voice button) as short WAV clips — no per-device model installs. Without
+it, devices fall back to their browser's built-in voice exactly as before.
+
+```bash
+# translation slot on its own fast local server (issue #1 Custom/Advanced):
+python server.py --live-backend auto \
+    --llm-url http://localhost:8081/v1/chat/completions --llm-model qwen3-4b
+# ...or boot a GGUF right here (requires llama.cpp's llama-server on PATH):
+python server.py --llm-launch ~/models/Qwen3.5-4B-Q4_K_M.gguf
+# server-side voice (any OpenAI-compatible speech endpoint / sherpa model dir):
+python server.py --tts-backend http --tts-url http://localhost:8880/v1/audio/speech
+python server.py --tts-backend sherpa --tts-model ~/.cache/seconded/models/kokoro-int8
+curl localhost:8765/api/tts        # TTS state; POST {"enabled": true} to dub
+```
+
+State of the tiers' latency budget (measured per machine): utterance commit
+≈0.5 s (#2) + first translated sentence ≈0.5–1.5 s + first audio clip ≈0.1–0.6 s
+→ the ≤5 s target lands inside the budget on Balanced hardware; `/api/live`
+and `GET /api/translate` (`streaming`) report the running numbers.
 
 ## Performance (measured on default models, CPU ASR)
 | Step | Speed |

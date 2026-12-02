@@ -26,7 +26,14 @@ def test_prompt_auto_vs_explicit_source():
 
 def test_unsupported_target_returns_empty():
     assert translate.translate("hello", target="klingon") == ""
-    assert translate.translate("hello", target="zh") != "" or True  # zh is supported
+    # supported target: must actually call the backend (stubbed — tests run
+    # with no backend) rather than short-circuit to ""
+    orig = translate._post
+    translate._post = lambda p: _ok("hola")
+    try:
+        assert translate.translate("hello", target="es") == "hola"
+    finally:
+        translate._post = orig
 
 
 def test_empty_text_skips_backend():

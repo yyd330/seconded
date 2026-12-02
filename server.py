@@ -68,7 +68,7 @@ import numpy as np
 import soundfile as sf
 from flask import Flask, Response, jsonify, request, send_file
 
-from asr_engine import ASREngine, BACKENDS
+from asr_engine import ASREngine, BACKENDS, join_text
 from diarize import SpeakerSegment, assign_speakers, diarize, load_embedder
 import live as livemod
 import summarize as _summarize_mod
@@ -752,7 +752,10 @@ def final_pass():
         lang = merge_languages(langs) if langs else ""
     except ImportError:
         lang = max(set(langs), key=langs.count) if langs else ""
-    text = " ".join(b["text"] for b in blocks if b["text"])
+    text = ""
+    for b in blocks:
+        if b["text"]:
+            text = join_text(text, b["text"])
     timestamps = [it for b in blocks for it in b["items"]]
     timings["transcription_s"] = round(time.time() - t0, 1)
     log.info("final transcript: %d chars in %.1fs (%d incremental blocks)",
@@ -787,7 +790,7 @@ def final_pass():
         if merged and (len(merged[-1].text) + len(s.text) < 120 and
                        s.end - merged[-1].start < 9):
             merged[-1].end = s.end
-            merged[-1].text += " " + s.text
+            merged[-1].text = join_text(merged[-1].text, s.text)
         else:
             merged.append(SpeakerSegment(s.start, s.end, s.text))
     segs = merged

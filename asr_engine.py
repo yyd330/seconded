@@ -48,6 +48,26 @@ import threading
 import time
 from types import SimpleNamespace
 
+
+def join_text(a: str, b: str) -> str:
+    """Concatenate ASR/aligner fragments the way the language wants: no space
+    at CJK boundaries (the forced aligner emits one item per Chinese
+    character — `" ".join` would write 就 是 这), a single space elsewhere."""
+
+    def _cjk(ch: str) -> bool:
+        o = ord(ch)
+        return (0x3040 <= o <= 0x30FF or 0x3400 <= o <= 0x4DBF or
+                0x4E00 <= o <= 0x9FFF or 0xAC00 <= o <= 0xD7AF or
+                0xF900 <= o <= 0xFAFF or 0x3000 <= o <= 0x303F or
+                0xFF00 <= o <= 0xFFEF)
+    if not a:
+        return b
+    if not b:
+        return a
+    if _cjk(a[-1]) or _cjk(b[0]):
+        return a + b
+    return a + " " + b
+
 log = logging.getLogger("asr")
 
 # Defaults — overridable per-instance (CLI) or via env vars in ASREngine().

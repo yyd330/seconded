@@ -20,6 +20,7 @@ jobs:
           python tests/test_auth.py
           python tests/test_summarize.py
           python tests/test_session.py
+          python tests/test_asr_join.py
           python tests/test_live.py
           python tests/test_translator.py
           python tests/test_voices.py

@@ -434,6 +434,11 @@ faster-whisper handles long audio natively (VAD-filtered, no splitting).
   Single-speaker meetings are trivially correct.
 - The summarizer talks to the backend at `SUMMARY_API_URL` (see *Choosing models* above).
 - Models are cached in `~/.cache/huggingface/` after first download.
+- Long-lived processes slowly grow memory in proportion to total audio transcribed
+  (raw buffers held per session) — restart the server after many hours of continuous
+  live capture; finished-meeting files on disk are unaffected.
+- PDF export needs WeasyPrint's system libraries (Pango/Cairo); it's the one feature
+  not supported out of the box on Windows. Markdown/VTT/txt downloads always work.
 
 ## Security — read before exposing it
 Seconded runs **without authentication by default** — on your own trusted LAN that's

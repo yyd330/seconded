@@ -31,6 +31,7 @@ function connect(){
   es.addEventListener('status', e => { const d=JSON.parse(e.data); setStatus(I18N.Tstatus(d.msg||''));
     if (/regenerated/i.test(d.msg||'')){ onRegenDone(); $('#regen-note').textContent=T('regen_done'); } });
   es.addEventListener('live',   e => { $('#livetext').textContent = JSON.parse(e.data).text; });
+  es.addEventListener('utterance', e => onUtterance(JSON.parse(e.data)));
   es.addEventListener('final',  e => renderFinal(JSON.parse(e.data)));
   es.addEventListener('translation',     e => onTranslationEvent(JSON.parse(e.data)));
   es.addEventListener('translation_off', e => onTranslationOff(JSON.parse(e.data)));
@@ -781,6 +782,24 @@ function toggleCollapse(){
   const btn = $('#collapse-btn');
   lines.classList.toggle('collapsed');
   btn.textContent = lines.classList.contains('collapsed') ? T('expand') : T('collapse');
+}
+
+// ---------- live utterances (streaming pipeline, issue #2) ----------
+// committed ~0.5 s after end of speech, speaker labeled online; the final
+// pass replaces the whole transcript with the accurate version afterwards.
+function onUtterance(u){
+  if (!u || !u.text) return;
+  const box = $('#lines');
+  const empty = $('#empty');
+  if (empty) empty.remove();
+  $('#collapse-btn').style.display = '';
+  const spk = Math.max(0, u.speaker | 0);
+  const div = document.createElement('div'); div.className = 'line';
+  div.innerHTML = `<div class="who" style="color:${colorFor(spk)}">${escapeHtml(T('speaker', {n: spk+1}))}</div>
+    <div class="txt"><span class="ts">${fmt(u.start)}</span>${escapeHtml(u.text)}</div>`;
+  box.appendChild(div);
+  if (!box.classList.contains('collapsed')) box.scrollTop = box.scrollHeight;
+  $('#livetext').textContent = '—';   // utterance committed: clear the partial
 }
 
 function renderFinal(d){

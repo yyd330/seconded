@@ -60,7 +60,11 @@ Notes:
 - `asr_engine.py` — pluggable ASR backends: `qwen` (Qwen3-ASR + ForcedAligner) and
   `faster-whisper` (any Whisper/CT2 model), same API, selected by env var or flag
 - `diarize.py` — speaker diarization (ECAPA-TDNN embeddings + sklearn clustering;
-  `--diar-backend resemblyzer` for a lighter English-centric fallback)
+  `--diar-backend resemblyzer` for a lighter English-centric fallback) + the
+  single-utterance embedders the live tracker shares
+- `live.py` — streaming live pipeline (issue #2): energy-VAD micro-segmentation,
+  streaming ASR backends (sherpa-onnx / non-streaming fallback / scripted demo),
+  online speaker centroids, utterance log
 - `summarize.py` — summarizer for any OpenAI-compatible backend: 7 templates,
   language detection & output-language rules
 - `report.py` — Markdown/PDF rendering of transcript + summary (CJK-safe fonts)
@@ -70,7 +74,8 @@ Notes:
 - `static/index.html` — the web UI (dark theme): live subtitles, capture controls, uploads,
   session history, downloads
 - `static/i18n.js` — UI translations (English / 简体中文 / 繁體中文 / Español)
-- `tests/` — unit tests (no models needed): `test_summarize.py`, `test_auth.py`;
+- `tests/` — unit tests (no models needed): `test_summarize.py`, `test_auth.py`,
+  `test_session.py`, `test_live.py`, `test_tiers.py`;
   `test_smoke.py` hits a running server
 
 ## Quick start
@@ -210,11 +215,14 @@ a different template — no re-transcription.
 | `--summary-url URL` | OpenAI-compatible chat-completions URL | e.g. `http://localhost:1234/v1/chat/completions` |
 | `--summary-model NAME` | model name the summary backend expects | any loaded model |
 | `--tier off\|auto\|minimum\|balanced\|best` | apply a model bundle tier (see *Model tiers*) | default: `off` (per-flag models) |
+| `--live-backend off\|auto\|sherpa\|fake\|qwen\|faster-whisper` | streaming live transcript lane (see *Streaming live transcript*) | default: `off`; `auto` = sherpa when installed |
+| `--live-model DIR\|REPO` | sherpa model for the live lane | default: streaming zipformer zh-en |
 | `--auth-token TOKEN` | require this token on every request (see *Security*) | unset = no auth (default) |
 
 Equivalent env vars (same defaults): `ASR_BACKEND`, `ASR_MODEL`, `ASR_ALIGNER`,
 `ASR_DEVICE`, `SUMMARY_API_URL`, `SUMMARY_MODEL`, `SUMMARY_TIMEOUT`,
-`SUMMARIZE_MAX_TOKENS`, `SUMMARIZE_MAX_CHARS`, `SECONDED_TOKEN`, `SECONDED_TIER`.
+`SUMMARIZE_MAX_TOKENS`, `SUMMARIZE_MAX_CHARS`, `SECONDED_TOKEN`, `SECONDED_TIER`,
+`SECONDED_LIVE_BACKEND`, `LIVE_ASR_MODEL`.
 (`LM_STUDIO_URL` / `LM_STUDIO_MODEL` / `LM_STUDIO_TIMEOUT` still work as legacy aliases.)
 
 ### Choosing models — examples
@@ -251,13 +259,38 @@ python server.py --tier auto        # apply the bundle detected for this machine
 python server.py --tier balanced    # or pin one explicitly (env SECONDED_TIER)
 ```
 
-Today a tier applies only slots whose backend is already wired — the
-post-meeting ASR slot (`Qwen3-ASR-0.6B` on Balanced, `1.7B` on Best); an
-explicit `--asr-model` / `ASR_MODEL` always wins, and every other model stays
-as configured above. The streaming live-ASR, resident translator and voice
-slots are declared and license-audited but marked *(backend pending)* — they
-land in issue #1's later phases (streaming ASR → streaming translation/TTS →
-voice profiles/dubbing).
+Today a tier applies slots whose backend is already wired — the post-meeting
+ASR slot (`Qwen3-ASR-0.6B` on Balanced, `1.7B` on Best) and, when the
+`sherpa-onnx` package is installed, the streaming live-ASR slot (see
+*Streaming live transcript*); an explicit `--asr-model` / `ASR_MODEL` or
+`--live-backend` always wins, and every other model stays as configured above.
+The resident translator and voice slots are declared and license-audited but
+marked *(backend pending)* — they land in issue #1's later phases (streaming
+translation/TTS → voice profiles/dubbing).
+
+### Streaming live transcript (`live.py` — [issue #2](https://github.com/yyd330/seconded/issues/2))
+
+By default the live subtitle lane is the ~45 s incremental worker: cheap, but
+subtitles lag up to a block behind. `--live-backend` swaps in a true streaming
+lane: an event-driven VAD commits each utterance ~0.5 s after the speaker
+stops, an online speaker tracker labels it immediately (no post-meeting wait
+for live labels), and committed lines stream to the UI as `utterance` events.
+The accurate post-meeting pass is unchanged and replaces the live transcript
+at the end, with the live log kept next to it as `utterances.jsonl`.
+
+```bash
+pip install sherpa-onnx                # ~100 MB int8 streaming model downloads on first use
+python server.py --live-backend auto   # or: sherpa | fake | qwen | faster-whisper
+python server.py --live-backend fake   # scripted no-model demo of the live lane
+curl localhost:8765/api/live           # backend, utterance count, measured commit latency
+```
+
+`auto` (and any tier with `--tier`) enables it when sherpa-onnx is installed;
+`qwen`/`faster-whisper` reuse the final ASR per utterance (no partials — fine
+when you just want per-sentence subtitles); `sherpa` is the fast path
+(RTF ≈0.05 on CPU, bilingual zh+en). The final `live_transcript:` line and all
+downloads are unaffected. Latency benchmark on real hardware is tracked in
+issue #2; unit tests cover the pipeline with scripted backends.
 
 ## Performance (measured on default models, CPU ASR)
 | Step | Speed |

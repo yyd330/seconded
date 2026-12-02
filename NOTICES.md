@@ -10,7 +10,7 @@ backend has not landed yet.
 
 | Slot | Model | License | ~Size | Status |
 |---|---|---|---|---|
-| live_asr | sherpa-onnx/streaming-zipformer-bilingual-zh-en | Apache-2.0 | 100 MB | pending |
+| live_asr | csukuangfj/sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20 | Apache-2.0 | 200 MB | ready |
 | final_asr | sherpa-onnx/streaming-zipformer-bilingual-zh-en | Apache-2.0 | 100 MB | pending |
 | llm | Qwen/Qwen3.5-2B Q4_K_M | Apache-2.0 | 1400 MB | pending |
 | tts | OpenMoss/Ming-3.0-tts-0.5B int8 | MIT | 600 MB | pending |
@@ -19,8 +19,8 @@ backend has not landed yet.
 
 | Slot | Model | License | ~Size | Status |
 |---|---|---|---|---|
-| live_asr | sherpa-onnx/streaming-zipformer-bilingual-zh-en | Apache-2.0 | 100 MB | pending |
-| live_asr | sherpa-onnx/whisper-small-streaming | Apache-2.0 | 460 MB | pending |
+| live_asr | csukuangfj/sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20 | Apache-2.0 | 200 MB | ready |
+| live_asr | csukuangfj/sherpa-onnx-whisper-base.en | MIT | 220 MB | pending |
 | final_asr | Qwen/Qwen3-ASR-0.6B | Apache-2.0 | 1800 MB | ready |
 | llm | Qwen/Qwen3.5-4B Q4_K_M | Apache-2.0 | 2600 MB | pending |
 | tts | OpenMoss/Ming-3.0-tts-0.5B fp16 | MIT | 1100 MB | pending |
@@ -39,7 +39,7 @@ backend has not landed yet.
 | Model | License | Notes |
 |---|---|---|
 | silero-vad (ONNX mirror) | MIT | voice activity gating; recheck upstream license before release |
-| speechbrain/spkrec-ecapa-voxceleb | Apache-2.0 | speaker diarization embeddings (online centroid assignment later) |
+| speechbrain/spkrec-ecapa-voxceleb | Apache-2.0 | speaker diarization embeddings (shared with the online live speaker tracker, issue #2) |
 | inworld/voice-isolator-64m | Apache-2.0 | optional noisy-room cleanup |
 
 User-supplied models (Custom/Advanced mode) keep their own

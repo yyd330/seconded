@@ -68,7 +68,8 @@ import soundfile as sf
 from flask import Flask, Response, jsonify, request
 
 from asr_engine import ASREngine, BACKENDS
-from diarize import SpeakerSegment, assign_speakers, diarize
+from diarize import SpeakerSegment, assign_speakers, diarize, load_embedder
+import live as livemod
 import summarize as _summarize_mod
 from summarize import summarize, LMSTUDIO_TIMEOUT
 import report
@@ -87,6 +88,11 @@ LIVE_MODE = "final"
 # same pass; the post-meeting wait shrinks to tail + diarization + summary).
 INCREMENTAL = True
 DIAR_BACKEND = os.environ.get("DIAR_BACKEND", "ecapa")  # ecapa | resemblyzer
+# Streaming live pipeline (issue #2): off (default) | auto | sherpa | fake |
+# qwen | faster-whisper. "auto" = sherpa when sherpa-onnx is installed.
+# Overridable with --live-backend / env SECONDED_LIVE_BACKEND + LIVE_ASR_MODEL.
+LIVE_BACKEND = (os.environ.get("SECONDED_LIVE_BACKEND") or "off").lower()
+LIVE_ASR_MODEL = os.environ.get("LIVE_ASR_MODEL") or None
 # model bundle tier in use ("off" = today's per-flag defaults; see tiers.py
 # and issue #1). Set from --tier / SECONDED_TIER in the main block.
 ACTIVE_TIER = "off"
@@ -219,13 +225,19 @@ class Session:
         self.trans_done = 0          # samples whose transcript blocks were translated
         self.trans_fail = 0          # consecutive translation failures
         self.trans_thread = None     # running translator daemon (live mode only)  # type: ignore[var-annotated]
+        # streaming live pipeline (issue #2, live.LivePipeline) while status
+        # is live; stopped + readied on end/cancel/reset (see _reuse_session)
+        self.live = None
 
     def push(self, pcm_bytes: bytes):
-        arr = np.frombuffer(pcm_bytes, dtype=np.int16).astype(np.float32) / 32768.0
+        self.push_arr(np.frombuffer(pcm_bytes, dtype=np.int16)
+                      .astype(np.float32) / 32768.0)
+
+    def push_arr(self, arr: np.ndarray):
         with self.lock:
             self.buffer.extend(arr.tolist())
             self.total_samples += len(arr)
-            self.ingest_bytes += len(pcm_bytes)
+            self.ingest_bytes += len(arr) * 2
             self.last_ingest_at = time.monotonic()
 
     def load_audio(self, arr: "np.ndarray"):
@@ -249,6 +261,12 @@ def _reuse_session():
     summary settings — /api/settings says they apply to the next run, and the
     UI only re-pushes them on change, so a reset must not discard them."""
     tpl, ln = session.summary_template, session.summary_length
+    if session.live is not None:
+        # never leak a live pipeline into the next session
+        try:
+            session.live.stop(flush=False)
+        except Exception:
+            log.debug("live pipeline stop failed", exc_info=True)
     session.__init__()
     session.summary_template, session.summary_length = tpl, ln
 
@@ -342,10 +360,62 @@ def _restart_translation():
     session.trans_thread.start()
 
 
+# ------------------------------------------------------------ live pipeline
+
+
+def _live_kind() -> str:
+    """Resolve the live ASR backend flag: off | auto→sherpa-if-installed |
+    explicit name. See live.create_backend for the registry."""
+    kind = LIVE_BACKEND
+    if kind in ("", "off", "none"):
+        return "off"
+    if kind == "auto":
+        return "sherpa" if livemod.sherpa_available() else "off"
+    return kind
+
+
+def _on_live_utterance(utt: dict):
+    with session.lock:
+        session.committed.append(dict(utt))
+    sse_broadcast("utterance", utt)
+
+
+def _start_live_pipeline():
+    """Build + load the streaming live pipeline (issue #2), or None when
+    disabled. Raises when the backend exists but fails to load — the caller
+    turns that into a status event; the meeting continues without it."""
+    kind = _live_kind()
+    if kind == "off":
+        return None
+    batch = kind in ("qwen", "faster-whisper", "faster_whisper", "whisper")
+    backend = livemod.create_backend(
+        kind, model=LIVE_ASR_MODEL, engine=engine if batch else None)
+    backend.load()
+    tracker = None
+    try:
+        tracker = livemod.OnlineSpeakerTracker(load_embedder(DIAR_BACKEND))
+    except Exception as e:
+        log.warning("online speaker labels disabled: %s", e)
+        sse_broadcast("status", {"msg": f"live speaker labels disabled: {e}"})
+    pl = livemod.LivePipeline(
+        backend, tracker=tracker,
+        on_partial=lambda t: sse_broadcast("live", {
+            "text": t, "partial": True,
+            "t": round(session.total_samples / SR, 1)}),
+        on_utterance=_on_live_utterance,
+        on_status=lambda m: sse_broadcast("status", {"msg": m}))
+    log.info("live pipeline on: %s (speakers: %s)", backend.description,
+             "online" if tracker else "off")
+    sse_broadcast("status", {"msg": f"live ASR: {backend.description}"})
+    return pl
+
+
 def worker_loop():
     """Incremental transcription: transcribe the audio in ~45 s blocks as it
     arrives, so the post-meeting wait is only the unprocessed tail. Each
-    finished block doubles as the live subtitle (one ASR pass does both)."""
+    finished block doubles as the live subtitle (one ASR pass does both).
+    With the streaming live pipeline on, the pipeline owns the rolling
+    subtitle lane and this worker only pre-transcribes for the final pass."""
     BLOCK_S = 45.0
     gen = session.gen
     try:
@@ -392,7 +462,7 @@ def _worker_body(BLOCK_S: float, gen: int):
                 {"start": base, "lang": lang, "text": text, "items": items})
             session.blocks_done = done + take
             fails = 0
-            if text and LIVE_MODE is not None:
+            if text and LIVE_MODE is not None and session.live is None:
                 sse_broadcast("live", {"text": " ".join(text.split()),
                                        "t": round((done + take) / SR, 1)})
         except Exception as e:
@@ -449,6 +519,9 @@ def _finish_cancelled():
 def final_pass():
     t0 = time.time()
     timings = {}   # stage -> seconds, recorded into meta.json for the reports
+    # live pipeline first: commit the speech still in flight so its utterances
+    # belong to this meeting (and its worker thread stops touching state)
+    live_utts = session.live.stop(flush=True) if session.live else []
     if engine.model is None:
         sse_broadcast("status", {"msg": f"loading ASR ({engine.description})…"})
         try:
@@ -561,6 +634,11 @@ def final_pass():
     summary_path = write_outputs(meeting_dir, lang, text, timestamps, segs)
     with open(os.path.join(meeting_dir, "audio.wav"), "wb") as f:
         sf.write(f, audio, SR, format="WAV", subtype="PCM_16")
+    if live_utts:
+        # the ≤1s-behind live transcript (issue #2): full utterance log
+        with open(os.path.join(meeting_dir, "utterances.jsonl"), "w") as f:
+            for u in live_utts:
+                f.write(json.dumps(u, ensure_ascii=False) + "\n")
 
     # remember for the download endpoints + UI
     session.meeting_dir = meeting_dir
@@ -587,6 +665,13 @@ def final_pass():
             "timings": timings,
             "models": {"asr": engine.description,
                        "summary": f"{_summarize_mod.MODEL} @ {_summarize_mod.LMSTUDIO_URL}"},
+            "live": ({"backend": session.live.backend.description,
+                      "utterances": len(live_utts),
+                      "speakers": (session.live.tracker.speaker_count
+                                   if session.live.tracker else 0),
+                      "avg_commit_latency_s": session.live.stats.get("avg_latency"),
+                      "dropped": session.live.stats.get("dropped", 0)}
+                     if session.live else None),
             "segments": [{"start": s.start, "end": s.end, "text": s.text,
                           "speaker": s.speaker} for s in segs],
         }, f, ensure_ascii=False, indent=1)
@@ -835,8 +920,17 @@ def start():
                 return
             if session.status != "loading":
                 return
+            # streaming live pipeline (issue #2); a failure here must not
+            # sink the meeting — the batch worker still does the transcription
+            live_pl = None
+            try:
+                live_pl = _start_live_pipeline()
+            except Exception as e:
+                log.warning("live pipeline failed to start", exc_info=True)
+                sse_broadcast("status", {"msg": f"live ASR disabled: {e}"})
             # LIVE_MODE == None → no live subtitles, just buffer audio
             session.status = "live"
+            session.live = live_pl
             sse_broadcast("status", {"msg": "listening — stream audio to /ingest"})
             if LIVE_MODE is not None or INCREMENTAL:
                 session.worker_done.clear()
@@ -860,7 +954,11 @@ def ingest():
         return jsonify({"error": "empty body"}), 400
     if len(pcm) % 2:
         return jsonify({"error": "body must be whole s16le samples (even byte count)"}), 400
-    session.push(pcm)
+    arr = np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0
+    session.push_arr(arr)
+    pl = session.live
+    if pl is not None:
+        pl.feed(arr)       # never blocks: segmentation + queue only
     return "", 204
 
 
@@ -915,6 +1013,18 @@ def api_tiers():
     return jsonify({"hardware": hw, "suggested": tiers.auto_tier(hw),
                     "active": ACTIVE_TIER,
                     "tiers": [tiers.describe(t) for t in tiers.TIER_ORDER]})
+
+
+@app.route("/api/live")
+def api_live():
+    """Live streaming pipeline state (issue #2): backend, utterance count,
+    measured commit latency (end-of-speech → committed utterance)."""
+    pl = session.live
+    if pl is None:
+        kind = _live_kind()
+        return jsonify({"enabled": kind != "off", "running": False,
+                        "configured": kind})
+    return jsonify({"enabled": True, **pl.snapshot()})
 
 
 @app.route("/api/settings", methods=["POST"])
@@ -1567,7 +1677,7 @@ def _apply_tier(args):
     """Resolve --tier against the bundle registry (issue #1) and apply the
     slots whose backend is already wired; 'off' keeps today's per-flag
     behavior. Pending slots are only announced, never silently swapped."""
-    global ACTIVE_TIER
+    global ACTIVE_TIER, LIVE_BACKEND
     hw = tiers.detect_hardware()
     suggested = tiers.auto_tier(hw)
     mem = "?" if hw["mem_gb"] is None else hw["mem_gb"]
@@ -1592,6 +1702,15 @@ def _apply_tier(args):
     if not b["slots"]["llm"]["ready"]:
         log.info("llm slot: bundled weights pending — using configured "
                  "endpoint %s (%s)", _summarize_mod.LMSTUDIO_URL, _summarize_mod.MODEL)
+    la = b["slots"]["live_asr"]
+    if LIVE_BACKEND == "off" and la["ready"] and la.get("backend") == "sherpa-onnx":
+        if livemod.sherpa_available():
+            LIVE_BACKEND = "sherpa"
+            log.info("live ASR enabled by tier: %s (override: --live-backend)",
+                     la["id"])
+        else:
+            log.info("tier live ASR needs the sherpa-onnx package "
+                     "(pip install sherpa-onnx) — live streaming left off")
 
 
 if __name__ == "__main__":
@@ -1630,6 +1749,18 @@ if __name__ == "__main__":
                     help="model bundle tier (see tiers.py / issue #1): auto = pick from "
                          "detected hardware; off = today's per-flag defaults (default). "
                          "Env: SECONDED_TIER.")
+    ap.add_argument("--live-backend",
+                    choices=["off", "auto", "sherpa", "fake", "qwen", "faster-whisper"],
+                    default=os.environ.get("SECONDED_LIVE_BACKEND", "off"),
+                    help="streaming live ASR (issue #2): auto = sherpa when sherpa-onnx "
+                         "is installed; fake = scripted no-model demo backend; "
+                         "qwen/faster-whisper = non-streaming fallback. "
+                         "off (default) keeps today's block-based subtitles. "
+                         "Env: SECONDED_LIVE_BACKEND.")
+    ap.add_argument("--live-model", default=os.environ.get("LIVE_ASR_MODEL"),
+                    help="live ASR model: local sherpa model dir or HF repo id "
+                         "(default: streaming zipformer bilingual zh-en; "
+                         "env LIVE_ASR_MODEL)")
     ap.add_argument("--auth-token",
                     default=os.environ.get("SECONDED_TOKEN") or None,
                     help="require this access token for every request (env SECONDED_TOKEN). "
@@ -1637,6 +1768,8 @@ if __name__ == "__main__":
     args = ap.parse_args()
 
     DIAR_BACKEND = args.diar_backend  # noqa: PLW0603 — module-level main block
+    LIVE_BACKEND = args.live_backend  # noqa: PLW0603
+    LIVE_ASR_MODEL = args.live_model  # noqa: PLW0603
 
     if args.auth_token:
         AUTH_TOKEN = args.auth_token  # noqa: PLW0603 — module-level main block

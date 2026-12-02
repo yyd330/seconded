@@ -35,6 +35,7 @@ Pipeline:
      background TV) and get merged into the nearest real centroid.
 """
 import logging
+import os
 from dataclasses import dataclass
 
 import numpy as np
@@ -244,3 +245,65 @@ def assign_speakers(speaker_segs, segments):
             if ov > best_ov:
                 best_ov, best = ov, lab
         s.speaker = best if best >= 0 else 0
+
+
+# ---------------------------------------------------- single-utterance embedders
+
+_EMBED_CACHE: dict = {}
+
+
+def load_embedder(backend: str = None):
+    """Return a reusable callable embed(audio, sr) -> 1-D vector for one
+    utterance at a time (live.OnlineSpeakerTracker). `backend`: 'ecapa'
+    (speechbrain, default) or 'resemblyzer'; falls back automatically when
+    the preferred package is not installed. Raises when neither exists."""
+    backend = (backend or os.environ.get("DIAR_BACKEND", "ecapa")).lower()
+    if backend in _EMBED_CACHE:
+        return _EMBED_CACHE[backend]
+    order = ["ecapa", "resemblyzer"] if backend == "ecapa" else \
+            ["resemblyzer", "ecapa"]
+    last: Exception = None
+    for name in order:
+        try:
+            fn = _ECAPA_FACTORY() if name == "ecapa" else _RESEMBLYZER_FACTORY()
+        except ImportError as e:
+            last = e
+            continue
+        _EMBED_CACHE[backend] = fn
+        return fn
+    raise RuntimeError(f"no speaker embedder available "
+                       f"(install speechbrain or resemblyzer): {last}")
+
+
+def _ECAPA_FACTORY():
+    from speechbrain.inference.speaker import EncoderClassifier
+    import torch
+    model = EncoderClassifier.from_hparams(
+        source="speechbrain/spkrec-ecapa-voxceleb",
+        savedir="/tmp/sb_ecapa", run_opts={"device": "cpu"})
+
+    def embed(audio, sr: int = 16000):
+        seg = np.asarray(audio, dtype=np.float32)
+        if sr != 16000:                     # crude linear resample fallback
+            n = int(len(seg) * 16000 / sr)
+            seg = np.interp(np.linspace(0, len(seg) - 1, n),
+                            np.arange(len(seg)), seg).astype(np.float32)
+        min_len = int(1.6 * 16000)
+        if len(seg) < min_len:
+            seg = np.concatenate([seg, np.zeros(min_len - len(seg), np.float32)])
+        with torch.no_grad():
+            emb = model.encode_batch(torch.from_numpy(seg).unsqueeze(0))
+        return emb.squeeze().numpy()
+    return embed
+
+
+def _RESEMBLYZER_FACTORY():
+    from resemblyzer import VoiceEncoder, preprocess_wav
+    enc = VoiceEncoder("cpu")
+
+    def embed(audio, sr: int = 16000):
+        prep = preprocess_wav(np.asarray(audio, dtype=np.float32), source_sr=sr)
+        if len(prep) < int(0.5 * 16000):
+            prep = np.concatenate([prep, np.zeros(int(0.5 * 16000) - len(prep))])
+        return enc.embed_utterance(prep)
+    return embed

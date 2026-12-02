@@ -87,9 +87,10 @@ TIER_META = {
 TIERS = {
     "minimum": {
         "slots": {
-            "live_asr": _m("sherpa-onnx/streaming-zipformer-bilingual-zh-en",
-                           "Apache-2.0", approx_mb=100,
-                           note="RTF ≈0.05 on CPU; zh+en first-class (phase 2)"),
+            "live_asr": _m("csukuangfj/sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20",
+                           "Apache-2.0", approx_mb=200, ready=True,
+                           backend="sherpa-onnx",
+                           note="RTF ≈0.05 on CPU; zh+en first-class (issue #2)"),
             "final_asr": _m("sherpa-onnx/streaming-zipformer-bilingual-zh-en",
                             "Apache-2.0", approx_mb=100,
                             note="same streaming model for the post-meeting pass"),
@@ -101,12 +102,14 @@ TIERS = {
     },
     "balanced": {
         "slots": {
-            "live_asr": _m("sherpa-onnx/streaming-zipformer-bilingual-zh-en",
-                           "Apache-2.0", approx_mb=100,
-                           note="RTF ≈0.05 on CPU (phase 2)",
-                           alt=_m("sherpa-onnx/whisper-small-streaming",
-                                  "Apache-2.0", approx_mb=460,
-                                  note="used for meetings not primarily zh/en")),
+            "live_asr": _m("csukuangfj/sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20",
+                           "Apache-2.0", approx_mb=200, ready=True,
+                           backend="sherpa-onnx",
+                           note="RTF ≈0.05 on CPU (issue #2)",
+                           alt=_m("csukuangfj/sherpa-onnx-whisper-base.en",
+                                  "MIT", approx_mb=220,
+                                  note="streaming-whisper path for meetings not "
+                                       "primarily zh/en (not wired yet)")),
             "final_asr": _m("Qwen/Qwen3-ASR-0.6B", "Apache-2.0", approx_mb=1800,
                             ready=True, backend="qwen",
                             note="accurate post-meeting pass via the existing qwen backend"),
@@ -120,7 +123,8 @@ TIERS = {
         "slots": {
             "live_asr": _m("openai/whisper-large-v3 (streaming)", "Apache-2.0",
                            approx_mb=3100,
-                           note="Metal/CUDA streaming path (phase 2)"),
+                           note="issue #2b: strongest streaming path; until it "
+                                "lands Best runs the Balanced sherpa model here"),
             "final_asr": _m("Qwen/Qwen3-ASR-1.7B", "Apache-2.0", approx_mb=3600,
                             ready=True, backend="qwen",
                             note="today's default model"),
@@ -137,7 +141,8 @@ COMMON = [
     _m("silero-vad (ONNX mirror)", "MIT", approx_mb=2,
        ready=True, note="voice activity gating; recheck upstream license before release"),
     _m("speechbrain/spkrec-ecapa-voxceleb", "Apache-2.0", approx_mb=80,
-       ready=True, note="speaker diarization embeddings (online centroid assignment later)"),
+       ready=True, note="speaker diarization embeddings (shared with the "
+                        "online live speaker tracker, issue #2)"),
     _m("inworld/voice-isolator-64m", "Apache-2.0", approx_mb=64,
        note="optional noisy-room cleanup"),
 ]

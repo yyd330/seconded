@@ -21,6 +21,12 @@ silero-vad>=5.0         # voice activity detection for diarization
 resemblyzer==0.1.6
 scikit-learn>=1.3
 
+# Streaming live ASR (issue #2, --live-backend sherpa / tier bundles):
+# sherpa-onnx streaming zipformer, ~100 MB int8 ONNX model auto-downloaded
+# on first use; the live pipeline itself needs no extra packages.
+# sherpa-onnx>=1.10
+# huggingface_hub>=0.23   # only for the automatic model download
+
 # Audio I/O + resampling
 soundfile>=0.12
 librosa>=0.10

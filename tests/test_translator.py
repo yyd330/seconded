@@ -207,11 +207,30 @@ def test_fake_tts_backend():
     print("  OK")
 
 
+def test_tts_chunking():
+    print("Testing dub-lane sentence chunking...")
+    import server
+    assert server._tts_chunks("corta frase.") == ["corta frase."]
+    long_s = ("Aquí hay una comparación, uno es carnal, otro es espiritual, "
+              "y esto enfatiza dos señores, dos sistemas, dos departamentos, "
+              "¿qué significa todo esto en la práctica diaria?")
+    parts = server._tts_chunks(long_s)
+    assert len(parts) >= 3 and "".join(parts).replace(" ", "") == \
+        long_s.replace(" ", "")
+    assert all(len(p) <= 60 for p in parts)
+    # no punctuation at all: still chunks instead of blocking on one call
+    words = ("word " * 40).strip()
+    assert all(len(p) <= 60 for p in server._tts_chunks(words))
+    print("  OK")
+
+
 def test_tts_dispatch():
     print("Testing TTS backend dispatch...")
     assert tts.create_backend("off") is None
     assert tts.create_backend("") is None
     assert isinstance(tts.create_backend("fake"), tts.FakeTTSBackend)
+    assert isinstance(tts.create_backend("auto"), tts.SherpaTTSBackend)
+    assert isinstance(tts.available("auto"), bool)   # sherpa present or not
     assert tts.available("fake") is True
     assert tts.available("off") is False
     try:
@@ -264,6 +283,17 @@ def test_server_dubbing_wiring():
     c.post("/api/translate", json={"enabled": False})
     assert c.get("/api/translate").get_json()["streaming"] is None
 
+    # TTS failure latch: broken config fails once, isn't retried per sentence
+    server.TTS_BACKEND = "http"            # load() fails: no URL configured
+    server._TTS = None                     # drop the fake backend from above
+    os.environ.pop("SECONDED_TTS_URL", None)
+    assert server._ensure_tts() is None
+    assert server._TTS_FAILED is True
+    assert server._ensure_tts() is None    # latched (no retry storm)
+    assert server._ensure_tts(force=True) is None   # explicit retry allowed
+    server.TTS_BACKEND = "off"
+    server._TTS, server._TTS_FAILED = None, False
+
     r = c.post("/api/tts", json={"enabled": False})
     assert r.get_json()["enabled"] is False
     server.TTS_BACKEND = "off"
@@ -277,6 +307,7 @@ if __name__ == "__main__":
                test_translator_failure_cutoff, test_no_translation_marker,
                test_llm_slot_resolution, test_chat_stream_parses_sse,
                test_llama_server_cmd, test_fake_tts_backend, test_tts_dispatch,
+               test_tts_chunking,
                test_server_dubbing_wiring]:
         fn()
     print("\nAll translator/TTS tests passed.")

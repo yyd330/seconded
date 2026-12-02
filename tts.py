@@ -33,8 +33,12 @@ these backends:
   fake     deterministic sine "speech" for tests and UI demos; no models.
 
 Select with env vars (or flags on server.py):
-  SECONDED_TTS_BACKEND   off (default) | sherpa | http | fake
-  SECONDED_TTS_MODEL     sherpa model dir
+  SECONDED_TTS_BACKEND   auto (default) | off | sherpa | http | fake
+                         auto = sherpa when the sherpa-onnx package is
+                         installed (the zh+en Kokoro int8 model is fetched
+                         once on first use); synthesis still only runs while
+                         a client opts into dubbed voice.
+  SECONDED_TTS_MODEL     sherpa model dir (or HF repo id; default: auto)
   SECONDED_TTS_URL       /v1/audio/speech endpoint for the http backend
 """
 import importlib.util
@@ -42,26 +46,30 @@ import io
 import logging
 import math
 import os
-import struct
 import threading
 import time
 import wave
 
 log = logging.getLogger("tts")
 
+# sherpa-onnx Kokoro int8, multilingual (zh + en + ...): the auto-download
+# default for the dubbing lane (Apache-2.0; see NOTICES.md)
+DEFAULT_TTS_REPO = "csukuangfj/kokoro-int8-multi-lang-v1_1"
+_TTS_PATTERNS = ["model.int8.onnx", "model.onnx", "tokens.txt", "voices.bin",
+                 "lexicon-*.txt", "*.fst", "dict/*", "espeak-ng-data/*",
+                 "LICENSE"]
+
 
 def _wav_bytes(samples, sr: int) -> bytes:
     """float32 mono [-1, 1] -> 16-bit PCM WAV bytes."""
+    import numpy as np
     buf = io.BytesIO()
     with wave.open(buf, "wb") as w:
         w.setnchannels(1)
         w.setsampwidth(2)
         w.setframerate(sr)
-        frames = bytearray()
-        for s in samples:
-            v = max(-1.0, min(1.0, float(s)))
-            frames += struct.pack("<h", int(v * 32767))
-        w.writeframes(bytes(frames))
+        v = np.clip(np.asarray(samples, dtype=np.float32), -1.0, 1.0)
+        w.writeframes((v * 32767.0).astype("<i2").tobytes())
     return buf.getvalue()
 
 
@@ -161,9 +169,11 @@ class HTTPTTSBackend(TTSBackend):
 
 
 class SherpaTTSBackend(TTSBackend):
-    """sherpa-onnx OfflineTTS from a local model directory. Loader tries the
-    Kokoro, Matcha and VITS layouts in order (int8 files preferred); voice ==
-    a numeric speaker id (sid)."""
+    """sherpa-onnx OfflineTTS. `model_dir` may be a local directory or an HF
+    repo id; when unset, DEFAULT_TTS_REPO (zh+en Kokoro int8) is fetched once
+    to ~/.cache/seconded/models. Loader tries the Kokoro, Matcha and VITS
+    layouts in order (int8 files preferred); voice == a numeric speaker id
+    (sid)."""
 
     name = "sherpa"
 
@@ -180,6 +190,33 @@ class SherpaTTSBackend(TTSBackend):
                 return (ints or files)[0]
         return None
 
+    def _resolve_model_dir(self) -> str:
+        """Local dir, explicit HF repo id, or the auto-download default."""
+        d = self.model_dir
+        if d and os.path.isdir(d):
+            return d
+        if d and "/" in d:                       # HF repo id
+            repo = d
+        elif d:
+            raise RuntimeError(f"TTS model dir {d!r} does not exist")
+        else:
+            repo = DEFAULT_TTS_REPO
+        dest = os.path.join(os.path.expanduser("~/.cache/seconded/models"),
+                            "tts-" + repo.split("/")[-1])
+        if not os.path.isfile(os.path.join(dest, "tokens.txt")):
+            os.makedirs(dest, exist_ok=True)
+            try:
+                from huggingface_hub import snapshot_download
+                log.info("downloading TTS model %s (one-time) ...", repo)
+                snapshot_download(repo, allow_patterns=_TTS_PATTERNS,
+                                  local_dir=dest)
+            except Exception as e:
+                raise RuntimeError(
+                    f"TTS model {repo!r} not available locally and download "
+                    f"failed: {e}. Pre-download it or point --tts-model / "
+                    "SECONDED_TTS_MODEL at a local sherpa TTS model dir.") from e
+        return dest
+
     def load(self):
         import sherpa_onnx
         # class was spelled OfflineTts in some releases
@@ -188,41 +225,71 @@ class SherpaTTSBackend(TTSBackend):
         if cls is None:
             raise RuntimeError("sherpa_onnx.OfflineTTS not found — upgrade "
                                "the sherpa-onnx package (>=1.10)")
+        self.model_dir = self._resolve_model_dir()
         d = self.model_dir
-        if not d or not os.path.isdir(d):
-            raise RuntimeError(
-                "sherpa TTS needs a local model dir (--tts-model / "
-                "SECONDED_TTS_MODEL): a sherpa-onnx Kokoro/Matcha/VITS layout")
         tokens = os.path.join(d, "tokens.txt")
         if not os.path.isfile(tokens):
             raise RuntimeError(f"{d!r} has no tokens.txt — not a "
                                "sherpa-onnx TTS model dir")
         t0 = time.time()
-        errs = []
         kokoro = self._pick(["kokoro-int8*.onnx", "kokoro*.onnx",
-                             "model.onnx", "model_int8.onnx"])
+                             "model.int8.onnx", "model.onnx", "model_int8.onnx"])
         voices = self._pick(["voices.bin"])
+
+        def _mk(cls_name, **kw):
+            """Build a sherpa model config; tolerate field renames across
+            sherpa-onnx versions by setting only attributes that exist."""
+            c = getattr(sherpa_onnx, cls_name)()
+            for k, v in kw.items():
+                if v is None:
+                    continue
+                if hasattr(c, k):
+                    setattr(c, k, v)
+                else:
+                    log.debug("sherpa TTS config %s has no field %r", cls_name, k)
+            return c
+
         try:
+            import glob
+            lex = ",".join(sorted(glob.glob(os.path.join(d, "lexicon-*.txt"))))
+            dict_dir = os.path.join(d, "dict")
+            dict_dir = dict_dir if os.path.isdir(dict_dir) else None
+            espeak = os.path.join(d, "espeak-ng-data")
+            espeak = espeak if os.path.isdir(espeak) else None
+            model_field = None
             if voices:
-                self.tts = cls.from_kokoro(
-                    tokens=tokens, data_dir=d, model=kokoro, voices=voices,
-                    num_threads=2)
+                kc = _mk("OfflineTtsKokoroModelConfig", model=kokoro,
+                         voices=voices, tokens=tokens,
+                         data_dir=espeak or d, lexicon=lex, dict_dir=dict_dir)
+                model_field = ("kokoro", kc)
             else:
                 matcha_voc = self._pick(["*hifigan*.onnx", "*vocoder*.onnx"])
                 matcha_am = self._pick(["*acoustic*.onnx"])
                 if matcha_am and matcha_voc:
-                    self.tts = cls.from_matcha(
-                        tokens=tokens, data_dir=d,
-                        model=matcha_am, vocoder=matcha_voc, num_threads=2)
+                    mc = _mk("OfflineTtsMatchaModelConfig",
+                             acoustic_model=matcha_am, vocoder=matcha_voc,
+                             tokens=tokens, data_dir=espeak or d, lexicon=lex,
+                             dict_dir=dict_dir)
+                    model_field = ("matcha", mc)
                 else:
-                    vits = self._pick(["model.onnx", "model_int8.onnx",
-                                       "*.onnx"])
-                    self.tts = cls.from_vits(
-                        tokens=tokens, data_dir=d, model=vits, num_threads=2)
+                    vc = _mk("OfflineTtsVitsModelConfig",
+                             model=self._pick(["model.onnx", "model_int8.onnx",
+                                               "*.onnx"]),
+                             tokens=tokens, data_dir=espeak or d, lexicon=lex,
+                             dict_dir=dict_dir)
+                    model_field = ("vits", vc)
+            mcfg = sherpa_onnx.OfflineTtsModelConfig()
+            if hasattr(mcfg, "num_threads"):
+                mcfg.num_threads = 2
+            setattr(mcfg, model_field[0], model_field[1])
+            cfg = sherpa_onnx.OfflineTtsConfig()
+            cfg.model = mcfg
+            if hasattr(cfg, "max_num_seqs"):
+                cfg.max_num_seqs = 2
+            self.tts = cls(cfg)
         except (TypeError, AttributeError, RuntimeError) as e:
-            errs.append(str(e))
             raise RuntimeError(
-                f"could not load sherpa TTS model {d!r}: {errs[0]}. Check the "
+                f"could not load sherpa TTS model {d!r}: {e}. Check the "
                 "model layout against your sherpa-onnx version.") from e
         log.info("TTS ready in %.1fs (%s)", time.time() - t0,
                  os.path.basename(d))
@@ -244,7 +311,8 @@ class SherpaTTSBackend(TTSBackend):
 
     @property
     def description(self) -> str:
-        return f"sherpa-onnx TTS ({self.model_dir or 'unset'})"
+        d = self.model_dir or f"auto: {DEFAULT_TTS_REPO.split('/')[-1]}"
+        return f"sherpa-onnx TTS ({os.path.basename(d)})"
 
 
 def available(kind: str) -> bool:
@@ -252,6 +320,8 @@ def available(kind: str) -> bool:
     if kind == "fake":
         return True
     if kind == "sherpa":
+        return importlib.util.find_spec("sherpa_onnx") is not None
+    if kind == "auto":
         return importlib.util.find_spec("sherpa_onnx") is not None
     if kind == "http":
         return bool(os.environ.get("SECONDED_TTS_URL"))
@@ -264,11 +334,12 @@ def create_backend(kind: str, model: str = None, url: str = None) -> "TTSBackend
         return None
     if kind == "fake":
         return FakeTTSBackend()
-    if kind == "sherpa":
+    if kind in ("sherpa", "auto"):
         return SherpaTTSBackend(model_dir=model)
     if kind == "http":
         return HTTPTTSBackend(url=url)
-    raise ValueError(f"unknown TTS backend {kind!r} (off | sherpa | http | fake)")
+    raise ValueError(f"unknown TTS backend {kind!r} "
+                     "(off | auto | sherpa | http | fake)")
 
 
 if __name__ == "__main__":

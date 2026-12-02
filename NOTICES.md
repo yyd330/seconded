@@ -13,7 +13,7 @@ backend has not landed yet.
 | live_asr | csukuangfj/sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20 | Apache-2.0 | 200 MB | ready |
 | final_asr | sherpa-onnx/streaming-zipformer-bilingual-zh-en | Apache-2.0 | 100 MB | pending |
 | llm | Qwen/Qwen3.5-2B Q4_K_M | Apache-2.0 | 1400 MB | pending |
-| tts | OpenMoss/Ming-3.0-tts-0.5B int8 | MIT | 600 MB | pending |
+| tts | kokoro-int8-multi-lang-v1_1 (Kokoro-82M) | Apache-2.0 | 600 MB | ready |
 
 ## ⚖️ Balanced tier (~7 GB)
 
@@ -23,12 +23,13 @@ backend has not landed yet.
 | live_asr | csukuangfj/sherpa-onnx-whisper-base.en | MIT | 220 MB | pending |
 | final_asr | Qwen/Qwen3-ASR-0.6B | Apache-2.0 | 1800 MB | ready |
 | llm | Qwen/Qwen3.5-4B Q4_K_M | Apache-2.0 | 2600 MB | pending |
-| tts | OpenMoss/Ming-3.0-tts-0.5B fp16 | MIT | 1100 MB | pending |
+| tts | kokoro-int8-multi-lang-v1_1 (Kokoro-82M) | Apache-2.0 | 600 MB | ready |
 
 ## 👑 Best tier (~16 GB)
 
 | Slot | Model | License | ~Size | Status |
 |---|---|---|---|---|
+| live_asr | csukuangfj/sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20 | Apache-2.0 | 200 MB | ready |
 | live_asr | openai/whisper-large-v3 (streaming) | Apache-2.0 | 3100 MB | pending |
 | final_asr | Qwen/Qwen3-ASR-1.7B | Apache-2.0 | 3600 MB | ready |
 | llm | Qwen/Qwen3.5-9B Q4_K_M | Apache-2.0 | 5500 MB | pending |

@@ -98,9 +98,11 @@ TIERS = {
                             note="same streaming model for the post-meeting pass"),
             "llm": _m("Qwen/Qwen3.5-2B Q4_K_M", "Apache-2.0", approx_mb=1400,
                       note=_TURBO_LLM + "; 0.8B 'turbo' option for very weak CPUs"),
-            "tts": _m("OpenMoss/Ming-3.0-tts-0.5B int8", "MIT", approx_mb=600,
-                      note="server-side TTS wired via --tts-backend (issue #3); "
-                           "bundled weights pending"),
+            "tts": _m("kokoro-int8-multi-lang-v1_1 (Kokoro-82M)", "Apache-2.0",
+                      approx_mb=600, ready=True, backend="sherpa-onnx",
+                      note="zh+en dubbing voice, auto-downloaded on first use "
+                           "(--tts-backend auto, issue #3); Ming-3.0-tts int8 "
+                           "removes a tier-up candidate"),
         },
     },
     "balanced": {
@@ -118,25 +120,32 @@ TIERS = {
                             note="accurate post-meeting pass via the existing qwen backend"),
             "llm": _m("Qwen/Qwen3.5-4B Q4_K_M", "Apache-2.0", approx_mb=2600,
                       note=_TURBO_LLM),
-            "tts": _m("OpenMoss/Ming-3.0-tts-0.5B fp16", "MIT", approx_mb=1100,
-                      note="Kokoro-82M (Apache-2.0) for instant previews; "
-                           "backends wired via --tts-backend (issue #3)"),
+            "tts": _m("kokoro-int8-multi-lang-v1_1 (Kokoro-82M)", "Apache-2.0",
+                      approx_mb=600, ready=True, backend="sherpa-onnx",
+                      note="zh+en dubbing voice, auto-downloaded on first use "
+                           "(--tts-backend auto, issue #3); fp16/Ming-3.0-tts "
+                           "for stronger hardware"),
         },
     },
     "best": {
         "slots": {
-            "live_asr": _m("openai/whisper-large-v3 (streaming)", "Apache-2.0",
-                           approx_mb=3100,
-                           note="issue #2b: strongest streaming path; until it "
-                                "lands Best runs the Balanced sherpa model here"),
+            "live_asr": _m("csukuangfj/sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20",
+                           "Apache-2.0", approx_mb=200, ready=True,
+                           backend="sherpa-onnx",
+                           note="issue #2b: streaming-whisper-large-v3 is the "
+                                "strongest upgrade path for this slot",
+                           alt=_m("openai/whisper-large-v3 (streaming)",
+                                  "Apache-2.0", approx_mb=3100,
+                                  note="not wired yet (issue #2b)")),
             "final_asr": _m("Qwen/Qwen3-ASR-1.7B", "Apache-2.0", approx_mb=3600,
                             ready=True, backend="qwen",
                             note="today's default model"),
             "llm": _m("Qwen/Qwen3.5-9B Q4_K_M", "Apache-2.0", approx_mb=5500,
                       note=_TURBO_LLM + " — 'your own big local model' is a first-class option"),
             "tts": _m("Qwen/Qwen3-TTS-12Hz-1.7B-Base", "Apache-2.0", approx_mb=3400,
-                      note="dubbing voice selection via enrolled profiles "
-                           "(voices.py, issues #3/#4); bundled weights pending"),
+                      note="voice-preserving dubbing via enrolled profiles "
+                           "(voices.py, issues #3/#4); runs on the Kokoro int8 "
+                           "auto voice until bundled"),
         },
     },
 }

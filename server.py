@@ -92,13 +92,18 @@ LIVE_MODE = "final"
 # same pass; the post-meeting wait shrinks to tail + diarization + summary).
 INCREMENTAL = True
 DIAR_BACKEND = os.environ.get("DIAR_BACKEND", "ecapa")  # ecapa | resemblyzer
-# Streaming live pipeline (issue #2): off (default) | auto | sherpa | fake |
-# qwen | faster-whisper. "auto" = sherpa when sherpa-onnx is installed.
-# Overridable with --live-backend / env SECONDED_LIVE_BACKEND + LIVE_ASR_MODEL.
-LIVE_BACKEND = (os.environ.get("SECONDED_LIVE_BACKEND") or "off").lower()
+# Streaming live pipeline (issue #2): auto (default) | off | sherpa | fake |
+# qwen | faster-whisper. "auto" = sherpa streaming when sherpa-onnx is
+# installed (real-time subtitles + per-utterance translation), otherwise the
+# classic block-based lane. Overridable with --live-backend / env
+# SECONDED_LIVE_BACKEND + LIVE_ASR_MODEL.
+LIVE_BACKEND = (os.environ.get("SECONDED_LIVE_BACKEND") or "auto").lower()
 LIVE_ASR_MODEL = os.environ.get("LIVE_ASR_MODEL") or None
-# Server-side TTS for translated speech (issue #3): off | sherpa | http | fake
-TTS_BACKEND = (os.environ.get("SECONDED_TTS_BACKEND") or "off").lower()
+# Server-side TTS for translated speech (issue #3): auto (default) | off |
+# sherpa | http | fake. "auto" = sherpa-onnx with the zh+en Kokoro int8 model
+# (one-time download on first use); audio is still only produced while a
+# client has opted into dubbed voice.
+TTS_BACKEND = (os.environ.get("SECONDED_TTS_BACKEND") or "auto").lower()
 TTS_MODEL = os.environ.get("SECONDED_TTS_MODEL") or None
 TTS_URL = os.environ.get("SECONDED_TTS_URL") or None
 # model bundle tier in use ("off" = today's per-flag defaults; see tiers.py
@@ -445,6 +450,8 @@ def _start_live_pipeline():
 # ------------------------------------------- live translation + dubbing lane
 
 _TTS = None                                  # resident _tts_mod backend
+_TTS_FAILED = False                          # one load attempt per config;
+                                             # POST /api/tts retries forcibly
 _TTS_LOCK = threading.Lock()
 _TTS_FILES: dict = {}                        # served name -> wav path (live session)
 _TTS_SEQ = itertools.count(1)
@@ -452,22 +459,27 @@ _tts_q: "queue.Queue" = queue.Queue(maxsize=64)
 _tts_thread = None
 
 
-def _ensure_tts():
+def _ensure_tts(force: bool = False):
     """Load the configured server TTS backend once (issue #3). Returns None
-    when it is off or broken; a broken backend never sinks a meeting."""
-    global _TTS
+    when it is off or broken; a broken backend never sinks a meeting and is
+    not retried per sentence — POST /api/tts {"enabled":true} forces a retry
+    (e.g. after fixing --tts-model or coming back online)."""
+    global _TTS, _TTS_FAILED
     with _TTS_LOCK:
-        if _TTS is None and TTS_BACKEND not in ("", "off", "none"):
-            try:
-                b = _tts_mod.create_backend(TTS_BACKEND, model=TTS_MODEL,
-                                            url=TTS_URL)
-                b.load()
-                _TTS = b
-                log.info("server TTS on: %s", b.description)
-            except Exception as e:
-                log.warning("server TTS unavailable: %s", e)
-                sse_broadcast("status", {"msg": f"server TTS unavailable: {e}"})
-    return _TTS
+        if _TTS is None and not (_TTS_FAILED and not force):
+            _TTS_FAILED = False
+            if TTS_BACKEND not in ("", "off", "none"):
+                try:
+                    b = _tts_mod.create_backend(TTS_BACKEND, model=TTS_MODEL,
+                                                url=TTS_URL)
+                    b.load()
+                    _TTS = b
+                    log.info("server TTS on: %s", b.description)
+                except Exception as e:
+                    _TTS_FAILED = True
+                    log.warning("server TTS unavailable: %s", e)
+                    sse_broadcast("status", {"msg": f"server TTS unavailable: {e}"})
+        return _TTS
 
 
 def _voice_for(speaker: int):
@@ -508,7 +520,13 @@ def _tts_pump():
             if session.status != "live":
                 return
             continue
-        if not (session.tts_enabled and _TTS is not None):
+        if not session.tts_enabled:
+            continue
+        if _TTS is None:
+            _ensure_tts()      # lazy/auto: may still be warming up
+        if _TTS is None:
+            # sentences that arrive before an auto TTS finished loading are
+            # skipped; dubbing continues with the next ones
             continue
         try:
             wav = _TTS.synth(sentence, voice=_voice_for(spk))
@@ -532,16 +550,38 @@ def _tts_pump():
                                     "speaker": spk, "text": sentence})
 
 
+def _tts_chunks(sentence: str, max_chars: int = 48) -> list:
+    """Split a long dubbing sentence at clause boundaries. The dub lane is
+    serialized (one TTS at a time), so a single 120-char sentence would hold
+    the first audio hostage behind its whole synthesis time; small chunks
+    synthesize first-packet-fast and play back to back with natural pauses."""
+    if len(sentence) <= max_chars:
+        return [sentence]
+    out, rest = [], sentence
+    while len(rest) > max_chars:
+        window = rest[:max_chars]
+        cut = max(window.rfind(p) for p in ",、，；;：:！!？?。. ") + 1
+        if cut <= 3:                       # no usable boundary in view
+            cut = window.rfind(" ") + 1 or max_chars
+        piece, rest = rest[:cut].strip(), rest[cut:].strip()
+        if piece:
+            out.append(piece)
+    if rest:
+        out.append(rest)
+    return out or [sentence]
+
+
 def _on_live_sentence(sentence: str, utt: dict):
     """Sentence lane: as the translator streams sentences, dub them (TTS off
     unless the session enabled it and a server backend is configured)."""
     global _tts_thread
-    if _TTS is None or not session.tts_enabled:
+    if not session.tts_enabled or _ensure_tts() is None:
         return
-    try:
-        _tts_q.put_nowait((sentence, utt.get("start"), utt.get("speaker", -1)))
-    except queue.Full:
-        return
+    for chunk in _tts_chunks(sentence):
+        try:
+            _tts_q.put_nowait((chunk, utt.get("start"), utt.get("speaker", -1)))
+        except queue.Full:
+            return
     if _tts_thread is None or not _tts_thread.is_alive():
         _tts_thread = threading.Thread(target=_tts_pump, daemon=True,
                                        name="tts-out")
@@ -1281,7 +1321,7 @@ def api_tts():
     data = request.get_json(silent=True) or {}
     want = bool(data.get("enabled"))
     if want:
-        if not _ensure_tts():
+        if not _ensure_tts(force=True):
             return jsonify({"error": "no server TTS configured "
                                      "(--tts-backend sherpa|http|fake)"}), 409
     session.tts_enabled = want
@@ -2091,23 +2131,28 @@ if __name__ == "__main__":
                          "Env: SECONDED_TIER.")
     ap.add_argument("--live-backend",
                     choices=["off", "auto", "sherpa", "fake", "qwen", "faster-whisper"],
-                    default=os.environ.get("SECONDED_LIVE_BACKEND", "off"),
-                    help="streaming live ASR (issue #2): auto = sherpa when sherpa-onnx "
-                         "is installed; fake = scripted no-model demo backend; "
-                         "qwen/faster-whisper = non-streaming fallback. "
-                         "off (default) keeps today's block-based subtitles. "
-                         "Env: SECONDED_LIVE_BACKEND.")
+                    default=os.environ.get("SECONDED_LIVE_BACKEND", "auto"),
+                    help="streaming live ASR (issue #2): auto (default) = sherpa "
+                         "streaming when sherpa-onnx is installed, else the "
+                         "classic block lane; fake = scripted no-model demo "
+                         "backend; qwen/faster-whisper = non-streaming "
+                         "fallback. off forces the classic block-based "
+                         "subtitles. Env: SECONDED_LIVE_BACKEND.")
     ap.add_argument("--live-model", default=os.environ.get("LIVE_ASR_MODEL"),
                     help="live ASR model: local sherpa model dir or HF repo id "
                          "(default: streaming zipformer bilingual zh-en; "
                          "env LIVE_ASR_MODEL)")
-    ap.add_argument("--tts-backend", choices=["off", "sherpa", "http", "fake"],
-                    default=os.environ.get("SECONDED_TTS_BACKEND", "off"),
+    ap.add_argument("--tts-backend",
+                    choices=["off", "auto", "sherpa", "http", "fake"],
+                    default=os.environ.get("SECONDED_TTS_BACKEND", "auto"),
                     help="server-side TTS for translated speech (issue #3): "
-                         "sherpa = local sherpa TTS model dir, http = any "
-                         "OpenAI-compatible /v1/audio/speech endpoint, "
-                         "fake = test/demo tones. off (default) — clients may "
-                         "still use browser speechSynthesis. Env: SECONDED_TTS_BACKEND.")
+                         "auto (default) = sherpa-onnx with the zh+en Kokoro "
+                         "int8 model (one-time download on first use; clients "
+                         "still opt into voice playback explicitly), sherpa = "
+                         "local sherpa TTS model dir, http = any OpenAI-"
+                         "compatible /v1/audio/speech endpoint, fake = test/"
+                         "demo tones. off disables server dubbing (browser "
+                         "speechSynthesis still works). Env: SECONDED_TTS_BACKEND.")
     ap.add_argument("--tts-model", default=os.environ.get("SECONDED_TTS_MODEL"),
                     help="sherpa TTS model dir (env SECONDED_TTS_MODEL)")
     ap.add_argument("--tts-url", default=os.environ.get("SECONDED_TTS_URL"),
@@ -2173,7 +2218,11 @@ if __name__ == "__main__":
     log.info("Summary: %s @ %s", _summarize_mod.MODEL, _summarize_mod.LMSTUDIO_URL)
     log.info("Translation slot: %s", " @ ".join(
         reversed(_translate_mod.chat_endpoint())))
-    _ensure_tts()
+    if TTS_BACKEND not in ("", "off", "none"):
+        # warm the dubbing voice in the background: the auto model may need
+        # a one-time download, and server startup must not wait for it
+        threading.Thread(target=_ensure_tts, daemon=True,
+                         name="tts-warmup").start()
 
     if args.file:
         # run_file loads whichever models LIVE_MODE needs; UI watches progress via SSE

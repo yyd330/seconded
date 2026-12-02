@@ -83,6 +83,20 @@ _sem = threading.Semaphore(TRANSLATE_MAX_CONCURRENCY)
 _send_reasoning_off = True
 _reasoning_off_lock = threading.Lock()
 
+
+def _no_thinking_extras() -> dict:
+    """Request-body extras that turn hidden chain-of-thought off, phrased
+    both ways: OpenAI-style `reasoning` (LM Studio) and llama.cpp's
+    `chat_template_kwargs` (Qwen3 etc. ignore `reasoning`). Servers that
+    validate unknown fields get a 400 and we stop sending both."""
+    return {"reasoning": {"effort": "none"},
+            "chat_template_kwargs": {"enable_thinking": False}}
+
+
+def _rejected_reasoning(text: str) -> bool:
+    t = (text or "").lower()
+    return "reasoning" in t or "chat_template" in t
+
 # ---------------------------------------------------------------- LLM slot
 # The translation slot (issue #3 Custom/Advanced mode) may point at its own
 # OpenAI-compatible server — e.g. a resident llama.cpp/llama-server kept warm
@@ -159,7 +173,7 @@ def translate(text: str, source: str = "auto", target: str = "en") -> "str | Non
             if _send_reasoning_off:
                 # OpenAI-style reasoning off: reasoning models spend 10-30x
                 # the output size on hidden thinking (2 s vs 30 s per chunk).
-                data = _post({"reasoning": {"effort": "none"}, **base})
+                data = _post({**_no_thinking_extras(), **base})
             else:
                 data = _post(dict(base))
         except _ReasoningParamRejected:
@@ -187,7 +201,7 @@ def _post(payload: dict) -> dict:
         r = requests.post(url, json=payload, timeout=TRANSLATE_TIMEOUT)
     except requests.exceptions.RequestException as e:
         raise RuntimeError(f"translation backend unreachable: {e}")
-    if r.status_code == 400 and "reasoning" in r.text.lower():
+    if r.status_code == 400 and _rejected_reasoning(r.text):
         raise _ReasoningParamRejected()
     if r.status_code != 200:
         raise RuntimeError(f"translation backend returned {r.status_code}: "
@@ -217,13 +231,13 @@ def chat_stream(messages, on_token, max_tokens: int = None,
                               timeout=timeout or TRANSLATE_TIMEOUT)
         except requests.exceptions.RequestException as e:
             raise RuntimeError(f"translation backend unreachable: {e}")
-        if r.status_code == 400 and "reasoning" in r.text.lower():
+        if r.status_code == 400 and _rejected_reasoning(r.text):
             raise _ReasoningParamRejected()
         return r
 
     try:
         if _send_reasoning_off:
-            r = _open({"reasoning": {"effort": "none"}, **base})
+            r = _open({**_no_thinking_extras(), **base})
         else:
             r = _open(dict(base))
     except _ReasoningParamRejected:
@@ -252,6 +266,10 @@ def chat_stream(messages, on_token, max_tokens: int = None,
             return "".join(full)
         if r.status_code != 200:
             raise RuntimeError(f"translation backend returned {r.status_code}")
+        # SSE spec mandates UTF-8, but llama.cpp-style servers omit the
+        # charset and requests then falls back to ISO-8859-1 — which mangles
+        # every non-ASCII translated sentence (Ã©-style mojibake)
+        r.encoding = "utf-8"
         for raw in r.iter_lines(decode_unicode=True):
             if not raw or not raw.startswith("data:"):
                 continue

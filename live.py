@@ -331,12 +331,11 @@ class SherpaLiveBackend(LiveBackend):
         self._buf = np.concatenate([self._buf, pcm]) if len(self._buf) else pcm
         while len(self._buf) >= self._chunk:
             chunk, self._buf = self._buf[:self._chunk], self._buf[self._chunk:]
-            try:
-                self.recognizer.accept_waveform(self._stream, chunk)
-            except TypeError:      # older sherpa-onnx arg order
-                self.recognizer.accept_waveform(SR, chunk, self._stream)
+            # sherpa-onnx python API: the stream takes the audio, the
+            # recognizer drives the decoding loop
+            self._stream.accept_waveform(SR, chunk)
             while self.recognizer.is_ready(self._stream):
-                self.recognizer.decode(self._stream)
+                self.recognizer.decode_stream(self._stream)
 
     def accept(self, pcm: np.ndarray):
         if self.recognizer is None:
@@ -347,7 +346,11 @@ class SherpaLiveBackend(LiveBackend):
         if self.recognizer is None:
             return ""
         try:
-            return clean_text(self.recognizer.get_result(self._stream).text)
+            res = self.recognizer.get_result(self._stream)
+            # sherpa-onnx returns the bare text in some versions, a result
+            # object with .text in others
+            text = res if isinstance(res, str) else getattr(res, "text", "")
+            return clean_text(text or "")
         except Exception:
             return ""
 

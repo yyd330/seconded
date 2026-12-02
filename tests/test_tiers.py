@@ -53,7 +53,7 @@ def test_balanced_final_asr_wired_small_qwen():
 def test_notices_license_audit():
     print("Testing NOTICES + license audit...")
     text = tiers.notices_markdown()
-    assert "Qwen3-ASR-0.6B" in text and "Ming-3.0-tts" in text
+    assert "Qwen3-ASR-0.6B" in text and "Kokoro-82M" in text
     assert "Common components" in text and "silero" in text.lower()
     for banned in ("Hibiki", "IndexTTS", "drama-3", "LFM", "CC BY", "NC-SA"):
         assert banned not in text, f"excluded model/license marker present: {banned}"

@@ -222,9 +222,9 @@ a different template — no re-transcription.
 | `--summary-url URL` | OpenAI-compatible chat-completions URL | e.g. `http://localhost:1234/v1/chat/completions` |
 | `--summary-model NAME` | model name the summary backend expects | any loaded model |
 | `--tier off\|auto\|minimum\|balanced\|best` | apply a model bundle tier (see *Model tiers*) | default: `off` (per-flag models) |
-| `--live-backend off\|auto\|sherpa\|fake\|qwen\|faster-whisper` | streaming live transcript lane (see *Streaming live transcript*) | default: `off`; `auto` = sherpa when installed |
+| `--live-backend off\|auto\|sherpa\|fake\|qwen\|faster-whisper` | streaming live transcript lane (see *Streaming live transcript*) | default: `auto` = real-time streaming whenever sherpa-onnx is installed |
 | `--live-model DIR\|REPO` | sherpa model for the live lane | default: streaming zipformer zh-en |
-| `--tts-backend off\|sherpa\|http\|fake` | server-side dubbed voice for translations (see *Dubbed voice*) | default: `off` (browser voices still work) |
+| `--tts-backend off\|auto\|sherpa\|http\|fake` | server-side dubbed voice for translations (see *Dubbed voice*) | default: `auto` = Kokoro zh+en voice (one-time download on first use) |
 | `--tts-model DIR` / `--tts-url URL` | sherpa TTS model dir / OpenAI-compatible speech endpoint | per chosen backend |
 | `--llm-url URL` + `--llm-model NAME` | translation slot on its own OpenAI-compatible server | defaults to the summary backend |
 | `--llm-launch GGUF [--llm-port N]` | start a resident llama-server for the translation slot | needs the `llama-server` binary |
@@ -282,24 +282,46 @@ slot through `--tts-backend` (see *Translated text + dubbed voice*) — the
 bundled *weights* for those slots stay *(pending)* until the installer ships
 them.
 
-### Streaming live transcript (`live.py` — [issue #2](https://github.com/yyd330/seconded/issues/2))
+### Realtime mode — on by default
 
-By default the live subtitle lane is the ~45 s incremental worker: cheap, but
-subtitles lag up to a block behind. `--live-backend` swaps in a true streaming
-lane: an event-driven VAD commits each utterance ~0.5 s after the speaker
-stops, an online speaker tracker labels it immediately (no post-meeting wait
-for live labels), and committed lines stream to the UI as `utterance` events.
-The accurate post-meeting pass is unchanged and replaces the live transcript
-at the end, with the live log kept next to it as `utterances.jsonl`.
+With the two optional packages installed, a live meeting runs **fully
+real-time end to end** — no flags needed:
 
 ```bash
-pip install sherpa-onnx                # ~100 MB int8 streaming model downloads on first use
-python server.py --live-backend auto   # or: sherpa | fake | qwen | faster-whisper
+pip install sherpa-onnx     # streaming ASR (+ the TTS voice model)
+```
+
+| Stage (after a speaker finishes a sentence) | Model | Latency (M2 Pro class) |
+|---|---|---|
+| utterance commit (VAD) | energy gate, hysteresis | ≈0.5 s |
+| live transcript (partials + final) | streaming zipformer zh+en | +0.1 s |
+| translated text (per sentence, streamed) | your LLM slot (llama.cpp/LM Studio) | +0.5–1.5 s |
+| dubbed audio clip served | Kokoro int8 zh+en | +1–1.6 s |
+| **first translated sentence + first audio** | | **≈2.5–3.5 s** ✅ ≤5 s |
+
+Every stage is independently switchable (`--live-backend off`,
+`--tts-backend off`) and degrades gracefully: without `sherpa-onnx` the classic
+~45 s block lane is used, without a dubbing voice browsers fall back to
+`speechSynthesis`. All tiers ship this path — see *Model tiers*.
+
+### Streaming live transcript (`live.py` — [issue #2](https://github.com/yyd330/seconded/issues/2))
+
+The default subtitle lane is a true streaming lane: an event-driven VAD
+commits each utterance ~0.5 s after the speaker stops, an online speaker
+tracker labels it immediately (no post-meeting wait for live labels), and
+committed lines stream to the UI as `utterance` events. The accurate
+post-meeting pass (Qwen3-ASR on GPU) is unchanged and replaces the live
+transcript at the end, with the live log kept next to it as
+`utterances.jsonl`.
+
+```bash
+python server.py                       # realtime is on whenever sherpa-onnx is installed
 python server.py --live-backend fake   # scripted no-model demo of the live lane
+python server.py --live-backend off    # classic ~45 s block subtitles instead
 curl localhost:8765/api/live           # backend, utterance count, measured commit latency
 ```
 
-`auto` (and any tier with `--tier`) enables it when sherpa-onnx is installed;
+`auto` (the default, and any tier with `--tier`) enables the streaming lane
 `qwen`/`faster-whisper` reuse the final ASR per utterance (no partials — fine
 when you just want per-sentence subtitles); `sherpa` is the fast path
 (RTF ≈0.05 on CPU, bilingual zh+en). The final `live_transcript:` line and all
@@ -316,10 +338,12 @@ they arrive. Each device gets the translated text in its own target language
 via the usual `translation` UI lane (`utterance_translated` events under the
 hood).
 
-If the server runs with `--tts-backend`, the translated sentences are
-**synthesized on the server** and streamed to every opted-in client
-(🔊 voice button) as short WAV clips — no per-device model installs. Without
-it, devices fall back to their browser's built-in voice exactly as before.
+By default (`--tts-backend auto`) the translated sentences are **synthesized
+on the server** — the zh+en Kokoro int8 voice downloads once on first use —
+and streamed to every opted-in client (🔊 voice button) as short WAV clips,
+no per-device model installs. Clients that never press the button produce no
+audio at all and fall back to their browser's built-in voice, exactly as
+before.
 
 ```bash
 # translation slot on its own fast local server (issue #1 Custom/Advanced):
@@ -334,9 +358,10 @@ curl localhost:8765/api/tts        # TTS state; POST {"enabled": true} to dub
 ```
 
 State of the tiers' latency budget (measured per machine): utterance commit
-≈0.5 s (#2) + first translated sentence ≈0.5–1.5 s + first audio clip ≈0.1–0.6 s
-→ the ≤5 s target lands inside the budget on Balanced hardware; `/api/live`
-and `GET /api/translate` (`streaming`) report the running numbers.
+≈0.5 s (#2) + first translated sentence ≈0.5–1.5 s + first audio clip ≈1–1.6 s
+(Kokoro int8 on CPU) → **end-to-end voice-to-dubbed-voice ≈2.5–3.5 s** on
+Balanced-class hardware; `/api/live` and `GET /api/translate` (`streaming`)
+report the running numbers.
 
 ### Voice profiles + consent (`voices.py` — [issue #4](https://github.com/yyd330/seconded/issues/4))
 

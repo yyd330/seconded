@@ -2075,8 +2075,9 @@ if __name__ == "__main__":
                     help="ASR model id (HF repo or local dir; default per backend)")
     ap.add_argument("--asr-aligner", default=os.environ.get("ASR_ALIGNER"),
                     help="qwen backend forced aligner id, or 'none' to disable timestamps")
-    ap.add_argument("--asr-device", default=os.environ.get("ASR_DEVICE", "cpu"),
-                    help="ASR device: cpu (default) or cuda")
+    ap.add_argument("--asr-device", default=os.environ.get("ASR_DEVICE"),
+                    help="ASR execution device: cpu, cuda, mps (default: auto — "
+                         "Apple Silicon GPU when available, else cpu; env ASR_DEVICE)")
     ap.add_argument("--summary-url",
                     default=os.environ.get("SUMMARY_API_URL"),
                     help="OpenAI-compatible /v1/chat/completions URL for summaries")

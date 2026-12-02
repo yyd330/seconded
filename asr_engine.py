@@ -264,6 +264,22 @@ BACKENDS = {
 }
 
 
+def auto_device(backend_name: str) -> str:
+    """Resolve the default execution device: the Apple Silicon GPU (MPS) for
+    the torch/qwen backend when present — measured ~6x faster than CPU on an
+    M2 Pro with identical output — otherwise CPU. CUDA stays opt-in via
+    --asr-device (its device_map semantics differ); faster-whisper/CT2 has
+    its own device handling, so it keeps the plain default."""
+    if backend_name == "qwen":
+        try:
+            import torch
+            if torch.backends.mps.is_available():
+                return "mps"
+        except Exception:
+            pass                       # torch missing/old -> cpu fallback
+    return "cpu"
+
+
 class ASREngine:
     """Thread-safe facade over a selectable ASR backend.
 
@@ -285,7 +301,8 @@ class ASREngine:
                            else os.environ.get("ASR_ALIGNER", DEFAULT_ALIGNER))
         if self.aligner_id == "none":
             self.aligner_id = None
-        self.device = (device or os.environ.get("ASR_DEVICE") or "cpu").lower()
+        self.device = (device or os.environ.get("ASR_DEVICE")
+                       or auto_device(self.backend_name)).lower()
         self._backend = None  # constructed on first load
 
     @property

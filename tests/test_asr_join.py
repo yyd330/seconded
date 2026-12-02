@@ -1,17 +1,19 @@
 #!/usr/bin/env python3
-"""Unit tests for asr_engine.join_text — CJK-aware fragment joining.
+"""Unit tests for asr_engine text/device helpers.
 
-The forced aligner emits one item per Chinese character; naive " ".join
-wrote 就 是 这 into the transcript. join_text must glue CJK boundaries
-without spaces and keep single spaces for latin words. Run with:
-python tests/test_asr_join.py
+join_text: the forced aligner emits one item per Chinese character; naive
+" ".join wrote 就 是 这 into the transcript. join_text must glue CJK
+boundaries without spaces and keep single spaces for latin words.
+auto_device: must never require torch and must degrade to "cpu".
+
+Run with: python tests/test_asr_join.py
 """
 import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from asr_engine import join_text
+from asr_engine import join_text, auto_device, ASREngine
 
 
 def test_join_text_cjk():
@@ -32,6 +34,22 @@ def test_join_text_cjk():
     print("  OK")
 
 
+def test_auto_device():
+    print("Testing device auto-resolution...")
+    # must work with torch absent (CI) and never pick anything exotic
+    assert auto_device("qwen") in ("cpu", "mps")
+    assert auto_device("faster-whisper") == "cpu"
+    eng = ASREngine(device="cpu")            # explicit always wins
+    assert eng.device == "cpu"
+    os.environ.pop("ASR_DEVICE", None)
+    assert ASREngine().device in ("cpu", "mps")
+    os.environ["ASR_DEVICE"] = "cuda"        # env override untouched
+    assert ASREngine().device == "cuda"
+    os.environ.pop("ASR_DEVICE", None)
+    print("  OK")
+
+
 if __name__ == "__main__":
     test_join_text_cjk()
-    print("\nAll join_text tests passed.")
+    test_auto_device()
+    print("\nAll asr_engine helper tests passed.")

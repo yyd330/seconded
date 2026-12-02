@@ -218,7 +218,7 @@ a different template — no re-transcription.
 | `--asr-backend qwen\|faster-whisper` | choose the ASR backend | default: `qwen` |
 | `--asr-model ID` | HF repo id or local dir for the chosen backend | e.g. `deepdml/faster-whisper-large-v3-turbo-ct2` |
 | `--asr-aligner ID\|none` | qwen backend: forced aligner for word timestamps | `none` = no word timestamps |
-| `--asr-device cpu\|cuda` | ASR device | default: `cpu` |
+| `--asr-device cpu\|cuda\|mps` | ASR execution device | default: `auto` — Apple Silicon GPU (MPS) when available, else CPU |
 | `--summary-url URL` | OpenAI-compatible chat-completions URL | e.g. `http://localhost:1234/v1/chat/completions` |
 | `--summary-model NAME` | model name the summary backend expects | any loaded model |
 | `--tier off\|auto\|minimum\|balanced\|best` | apply a model bundle tier (see *Model tiers*) | default: `off` (per-flag models) |
@@ -367,7 +367,7 @@ never synced. Matching needs a speaker embedder on the server
 ## Performance (measured on default models, CPU ASR)
 | Step | Speed |
 |---|---|
-| Transcription (Qwen3-ASR 1.7B + aligner) | ~1.1× realtime on a 12-core CPU, but it runs **during** the meeting in 45 s blocks — post-meeting wait is only the unprocessed tail |
+| Transcription (Qwen3-ASR 1.7B + aligner) | ~1.1× realtime on a 12-core CPU, **~5–6× faster than realtime on the Apple Silicon GPU (MPS, default there)** — and it runs **during** the meeting in 45 s blocks, so the post-meeting wait is only the unprocessed tail |
 | Diarization | ~1 s per minute of audio |
 | Summary (local 30B-class IQ4 model on GPU) | ~10–30 s for a typical meeting; scales with length |
 

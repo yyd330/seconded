@@ -1044,7 +1044,13 @@ def _maybe_auto_name(d: str, md_body: str):
             return  # user already named it
         for ln in md_body.splitlines():
             t = ln.strip()
-            if not t or t.startswith("#") or t.startswith("- "):
+            if not t or t.startswith("#") or t.startswith("- ") or t.startswith("|"):
+                continue
+            # placeholder lines for empty sections ("无", "(none)") make terrible names
+            if t.strip("()（）.。_—- ").lower() in ("无", "none", "n/a", "na", "-",
+                                                   "暂无", "nothing", "(none)",
+                                                   "none identified",
+                                                   "not identified"):
                 continue
             name = re.sub(r"\s+", " ", t)
             # cut at the first sentence boundary so the name stays one short phrase

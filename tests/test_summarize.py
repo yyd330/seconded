@@ -106,6 +106,50 @@ def test_build_prompt_other_languages():
     assert "same language as the transcript" in build_prompt("xx", "action", "medium")
     print("  OK")
 
+def test_context_overflow_retry():
+    """A 400 'exceeds the available context size' from a small-ctx backend
+    must retry with smaller chunks instead of killing the summary (issue #6)."""
+    print("Testing context-overflow chunk retry...")
+    import requests as rq
+    import summarize as S
+
+    calls = []
+
+    class Resp:
+        text = "request (27216 tokens) exceeds the available context size (24576)"
+
+    def fake_post(payload, timeout):
+        n = len(payload["messages"][-1]["content"])
+        calls.append(n)
+        if n > 16000:
+            err = rq.exceptions.HTTPError("400 Client Error: Bad Request")
+            err.response = Resp()
+            raise err
+        return {"choices": [{"message": {"content": "OK-summary"}}]}
+
+    orig_post, orig_load = S._post_chat, S.ensure_model_loaded
+    S._post_chat, S.ensure_model_loaded = fake_post, lambda: None
+    try:
+        text = ("[00:00:01] Speaker 1: recording one sentence of the meeting\n"
+                * 400)          # ~25 KB, one chunk at the default max
+        assert S.summarize(text, language="en") == "OK-summary"
+        assert calls[0] > 16000 and any(1000 < c <= 16000 for c in calls), \
+            f"never fell back to small chunks: {calls}"
+        assert len(calls) >= 2, "expected chunked retries after the 400"
+    finally:
+        S._post_chat, S.ensure_model_loaded = orig_post, orig_load
+    print("  OK")
+
+
+def test_build_prompt_traditional_chinese():
+    print("Testing zh-TW summary prompt...")
+    import summarize as S
+    p = S.build_prompt("zh-TW", "default", "medium")
+    assert "Traditional Chinese" in p and "繁體中文" in p
+    assert "简体中文" not in p
+    print("  OK")
+
+
 if __name__ == "__main__":
     tests = [
         test_language_detection_english,
@@ -118,6 +162,8 @@ if __name__ == "__main__":
         test_build_prompt_en,
         test_build_prompt_zh,
         test_build_prompt_other_languages,
+        test_context_overflow_retry,
+        test_build_prompt_traditional_chinese,
     ]
 
     failed = 0

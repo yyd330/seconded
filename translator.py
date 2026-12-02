@@ -259,11 +259,18 @@ class StreamingTranslator:
 
 def llama_server_cmd(model_path: str, port: int = 8081,
                      model_name: str = "seconded-llm",
-                     ctx: int = 8192, threads: int = None):
-    """llama-server argv for the resident translation/summary slot."""
+                     ctx: int = None, threads: int = None):
+    """llama-server argv for the resident translation/summary slot.
+
+    ctx defaults to 16384 (env SECONDED_LLM_CTX): reasoning models burn the
+    window on hidden thinking, and 90-min meeting summaries need ~27 K tokens
+    — 4-8 K produced truncated summaries and 400s (issue #6).
+    -ngl 99 offloads all layers on Metal/CUDA builds; CPU builds ignore it."""
+    ctx = int(ctx or os.environ.get("SECONDED_LLM_CTX") or 16384)
     cmd = ["llama-server", "-m", os.path.expanduser(model_path),
            "--host", "127.0.0.1", "--port", str(port),
-           "--ctx-size", str(ctx), "--alias", model_name]
+           "--ctx-size", str(ctx), "--alias", model_name,
+           "-ngl", "99"]
     if threads:
         cmd += ["--threads", str(threads)]
     return cmd

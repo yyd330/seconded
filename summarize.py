@@ -625,9 +625,31 @@ def summarize(transcript_text: str, language=None, template="default", length="m
     system_prompt = build_prompt(language, template, length)
 
     ensure_model_loaded()
-    # chunk only if huge; backend has 262K context so most meetings fit in
-    # a single pass (override with SUMMARIZE_MAX_CHARS)
+    # Chunk only if huge; override with SUMMARIZE_MAX_CHARS. Backends with a
+    # small context (local llama.cpp at 16-24 K tokens!) answer 400 "exceeds
+    # the available context size" — recover by halving the chunk size and
+    # retrying instead of losing the summary (issue #6).
     max_chars = int(os.environ.get("SUMMARIZE_MAX_CHARS", "150000"))
+    while True:
+        try:
+            return _summarize_chunked(transcript_text, system_prompt, max_chars)
+        except requests.exceptions.HTTPError as e:
+            body = ""
+            try:
+                body = (e.response.text or "") if e.response is not None else ""
+            except Exception:
+                pass
+            if "context" in (str(e) + " " + body).lower() and max_chars > 12000:
+                max_chars = max(12000, max_chars // 2)
+                log.warning("summary backend context too small — retrying in "
+                            "~%d-char chunks", max_chars)
+                continue
+            raise
+
+
+def _summarize_chunked(transcript_text: str, system_prompt: str,
+                       max_chars: int) -> str:
+    """Chunk the transcript (when long), summarize each part, merge."""
     chunks = []
     while len(transcript_text) > max_chars:
         cut = transcript_text.rfind("\n", 0, max_chars)

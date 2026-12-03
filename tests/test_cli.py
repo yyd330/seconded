@@ -83,7 +83,7 @@ def test_port_helpers():
     print("Testing port_free / port_open / ask_port conflict slide...")
     s = socket.socket()
     s.bind(("127.0.0.1", 0))
-    s.listen(1)
+    s.listen(128)                # a real server accepts; a backlog of 1 fills
     port = s.getsockname()[1]
     assert cli.port_open(port)
     assert not cli.port_free(port)       # live listener must count as busy
@@ -149,7 +149,7 @@ def test_ask_port_slide_above_default():
     print("Testing ask_port slide beyond the default bound...")
     s = socket.socket()
     s.bind(("127.0.0.1", 0))
-    s.listen(1)
+    s.listen(128)                # see test_port_helpers re: accept backlog
     busy = s.getsockname()[1]
     chosen = cli.ask_port("HTTP port", busy)       # non-tty: must slide once
     assert chosen != busy and chosen > busy and cli.port_free(chosen)

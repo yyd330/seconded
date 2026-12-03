@@ -68,6 +68,14 @@ point `--summary-url` at a bigger-context server or set `SUMMARIZE_MAX_CHARS=200
 Your LLM endpoint is down or wrong. `seconded doctor` probes it and lists the
 models it sees; `seconded launch --reconfigure` fixes the profile.
 
+**Live translation says it can't reach the backend (or stops on its own)**
+Translation and summaries share your LLM endpoint — if it isn't running, the
+toggle now refuses with a `cannot reach … start your LLM server` message
+instead of failing silently mid-meeting, and translation auto-pauses after a
+run of failures. Start LM Studio / Ollama / `llama-server` (or install a
+LaunchAgent so it starts at login), then switch it back on. `seconded doctor`
+shows the models it can see right now.
+
 **Summary is the model's internal thinking / truncated**
 Reasoning models need the thinking switch: for llama.cpp use
 `--chat-template-kwargs '{"enable_thinking": false}'` on the server, or a

@@ -387,12 +387,17 @@ def translation_loop():
             # rate-limit failure chatter; auto-disable after a string of failures
             if time.time() - last_err > 30:
                 last_err = time.time()
-                sse_broadcast("status", {"msg": f"translation error: {e}"})
+                sse_broadcast("status", {"msg": f"translation error: {e} — "
+                                    "check your LLM backend (`seconded doctor`)"})
             if session.trans_fail >= 5:
                 with session.lock:
                     session.trans_config = None
                 sse_broadcast("translation_off",
                               {"reason": "errors", "target": cfg["target"]})
+                sse_broadcast("status", {"msg": "live translation stopped: the LLM "
+                                    "backend kept failing. Start it (LM Studio / "
+                                    "llama-server / Ollama), then switch "
+                                    "translation back on."})
                 return
             time.sleep(5)
 
@@ -1434,6 +1439,13 @@ def api_translate():
         return jsonify({"error": f"unsupported target language: {target}"}), 400
     if not _translate_mod.is_available():
         return jsonify({"error": "no text backend configured for translation"}), 409
+    err = _translate_mod.probe()
+    if err:
+        # fail the click now, not the meeting: an actionable message beats a
+        # silent lane that dies with "connection error" mid-Zoom
+        return jsonify({"error": err +
+                        " — start your LLM server (LM Studio / llama-server / "
+                        "Ollama) and try again; `seconded doctor` checks this"}), 409
     source = data.get("source") or "auto"
     if source != "auto" and source not in _translate_mod.TARGET_LANGUAGES:
         return jsonify({"error": f"unsupported source language: {source}"}), 400

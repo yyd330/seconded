@@ -299,6 +299,42 @@ def test_server_dubbing_wiring():
     print("  OK")
 
 
+def test_probe_actionable_errors():
+    """Enabling translation against a dead backend must produce an error the
+    user can act on (this was the 'connection error' mid-meeting complaint)."""
+    print("Testing translation backend probe...")
+    import translate as T
+    url, model = T.LLM_URL, T.LLM_MODEL
+    try:
+        T.configure_llm(url="http://127.0.0.1:9/v1/chat/completions", model="m")
+        err = T.probe(timeout=0.3)
+        assert err and "cannot reach" in err and "127.0.0.1:9" in err, err
+
+        calls = {}
+
+        class Resp:
+            status_code = 200
+
+        class FakeRequests:
+            @staticmethod
+            def get(u, timeout):
+                calls["url"] = u
+                return Resp()
+
+        orig = T.requests
+        T.requests = FakeRequests
+        try:
+            assert T.probe() is None
+            assert calls["url"] == "http://127.0.0.1:9/v1/models"
+            Resp.status_code = 503
+            assert "HTTP 503" in T.probe()
+        finally:
+            T.requests = orig
+    finally:
+        T.configure_llm(url=url, model=model)
+    print("  OK")
+
+
 if __name__ == "__main__":
     for fn in [test_sentence_splitter,
                test_streaming_translator_context_and_results,
@@ -306,6 +342,6 @@ if __name__ == "__main__":
                test_llm_slot_resolution, test_chat_stream_parses_sse,
                test_llama_server_cmd, test_fake_tts_backend, test_tts_dispatch,
                test_tts_chunking,
-               test_server_dubbing_wiring]:
+               test_server_dubbing_wiring, test_probe_actionable_errors]:
         fn()
     print("\nAll translator/TTS tests passed.")

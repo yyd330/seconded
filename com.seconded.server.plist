@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Seconded — macOS always-on service template (launchd), the macOS
+     counterpart of seconded.service. Replace /PATH/TO/seconded with your
+     checkout path, adjust the args (ports / LLM endpoint / token), then:
+
+       cp com.seconded.server.plist ~/Library/LaunchAgents/com.seconded.server.plist
+       launchctl bootstrap gui/$HOME ~/Library/LaunchAgents/com.seconded.server.plist
+
+     Logs: ~/Library/Logs/seconded.log · stop: launchctl bootout gui/$HOME/com.seconded.server
+     Your LLM server (LM Studio / Ollama) has its own autostart options —
+     Seconded just calls whatever endpoint you point it at. -->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.seconded.server</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/PATH/TO/seconded/.venv/bin/python</string>
+        <string>/PATH/TO/seconded/server.py</string>
+        <string>--port</string><string>8765</string>
+        <string>--tier</string><string>auto</string>
+        <string>--summary-url</string><string>http://127.0.0.1:8081/v1/chat/completions</string>
+        <string>--summary-model</string><string>seconded-llm</string>
+        <string>--llm-url</string><string>http://127.0.0.1:8081/v1/chat/completions</string>
+        <string>--llm-model</string><string>seconded-llm</string>
+    </array>
+    <key>WorkingDirectory</key>
+    <string>/PATH/TO/seconded</string>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <dict>
+        <key>SuccessfulExit</key>
+        <false/>
+    </dict>
+    <key>StandardOutPath</key>
+    <string>/tmp/seconded.log</string>
+    <key>StandardErrorPath</key>
+    <string>/tmp/seconded.log</string>
+</dict>
+</plist>

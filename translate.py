@@ -125,6 +125,25 @@ def is_available() -> bool:
     return bool(url and model)
 
 
+def probe(timeout: float = 2.0):
+    """Reachability check for the configured endpoint (used before enabling
+    live translation, so the UI can refuse with an actionable message
+    instead of a mystery 'connection error' mid-meeting).
+
+    Returns None when the backend answers, else an error string."""
+    url, _ = chat_endpoint()
+    base = url.rstrip("/")
+    if base.endswith("/chat/completions"):
+        base = base[: -len("/chat/completions")]
+    try:
+        r = requests.get(base + "/models", timeout=timeout)
+        if r.status_code >= 500:
+            return f"{base} answered HTTP {r.status_code}"
+        return None
+    except Exception as e:
+        return f"cannot reach the LLM backend at {base} ({type(e).__name__})"
+
+
 def _prompt(source: str, target_code: str) -> str:
     target = _LANG_NAMES.get(target_code, target_code)
     src_rule = ("Detect the language of the input yourself; always output "

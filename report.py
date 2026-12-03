@@ -25,7 +25,6 @@ PDF via weasyprint using system Noto Sans/Serif CJK fonts, so Chinese/Japanese
 transcripts render correctly (not just English).
 """
 import html
-import os
 import re
 
 

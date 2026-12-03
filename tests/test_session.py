@@ -145,7 +145,6 @@ def test_stale_worker_cannot_touch_new_session():
 
     server._transcribe_block = fake_block
     server.engine._backend = FakeBackend()
-    stale = session
     try:
         t = threading.Thread(target=server.worker_loop, daemon=True)
         t.start()

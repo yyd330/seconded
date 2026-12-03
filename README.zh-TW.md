@@ -4,6 +4,10 @@
 
 # Seconded — 每個決定，都有人附議。本地會議轉錄與摘要
 
+[![Tests](https://github.com/yyd330/seconded/actions/workflows/tests.yml/badge.svg)](https://github.com/yyd330/seconded/actions/workflows/tests.yml)
+[![Release](https://img.shields.io/github/v/release/yyd330/seconded)](https://github.com/yyd330/seconded/releases/latest)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
 完全本地化的**網頁版**會議助理：在瀏覽器中從任何裝置擷取音訊（或上傳錄音），在網頁上獲得即時字幕，然後收到**依說話者區分的轉錄文字 + AI 摘要**，語言與會議語言一致。不依賴任何雲端服務 — 語音辨識在本地 CPU 上執行，摘要由您自己的本地大型語言模型產生（任何 OpenAI 相容 API）。
 
 ![Seconded — 即時錄音或上傳錄音](docs/screenshot-main-zh-TW.png)
@@ -43,6 +47,13 @@
 - `tests/` — 單元測試（無需模型）：`test_summarize.py`、`test_auth.py`；`test_smoke.py` 針對執行中的伺服器
 
 ## 快速開始
+```bash
+./seconded                        # 首次執行：自動建立 venv + 安裝相依套件，然後進入互動式引導設定
+                                  # （偵測硬體、自動尋找本地大型語言模型、設定通訊埠），隨後啟動服務
+# Windows: .\seconded.ps1
+# 常用指令：seconded launch -d（背景執行）· status · stop · doctor（自我診斷）· --reconfigure
+```
+手動方式：
 ```bash
 ./setup.sh                        # 建立 venv + 安裝相依套件（首次執行：模型依需求下載）
 source .venv/bin/activate
@@ -190,6 +201,11 @@ python server.py --auth-token "$(openssl rand -hex 16)"   # 或：export SECONDE
 設定令牌後，每個請求都必須攜帶：瀏覽器會看到樣式化的登入頁（cookie 保持 30 天）；腳本可傳 `X-Seconded-Token: ***`、`Authorization: Bearer *** 或 `?token=***（用於 SSE）。錯誤令牌回傳 401；比較採用固定時間演算法。systemd 可在服務單元中加入 `Environment=SECONDED_TOKEN=...`。
 
 注意伺服器綁定 `0.0.0.0`（區域網路其他裝置需要）。即使有令牌，也建議使用隧道（WireGuard、Tailscale）而不是對網際網路連接埠轉送。自簽名根 CA 每次安裝獨立產生，永不離開您的裝置。
+
+## 說明與文件
+[疑難排解（英文）](docs/TROUBLESHOOTING.md) · [貢獻指南（英文）](.github/CONTRIBUTING.md) ·
+[更新日誌（英文）](CHANGELOG.md) · [安全性政策](SECURITY.md) ·
+[回報 Bug](https://github.com/yyd330/seconded/issues/new?template=bug_report.yml)
 
 ## 授權條款
 Seconded 採用 **MIT 授權條款**（見 [LICENSE](LICENSE)）。您可以自由使用、複製、修改、合併、發佈、分發、再授權及/或銷售本軟體的副本 — 包括商業用途 — 只需保留原始版權聲明和本許可聲明。倉庫自帶的 `samples/*.wav` 是為本專案產生的合成（文字轉語音）音訊，採用相同條款分發。

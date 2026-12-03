@@ -64,7 +64,7 @@ def test_upload_pipeline():
         return
 
     # Upload
-    import http.client, mimetypes, os.path as osp
+    import os.path as osp
     boundary = "----TestBoundary"
     filename = osp.basename(sample)
     with open(sample, "rb") as f:

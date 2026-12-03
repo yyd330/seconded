@@ -75,7 +75,7 @@ from asr_engine import ASREngine, BACKENDS, join_text
 from diarize import SpeakerSegment, assign_speakers, diarize, load_embedder
 import live as livemod
 import summarize as _summarize_mod
-from summarize import summarize, LMSTUDIO_TIMEOUT
+from summarize import summarize
 import report
 import tiers
 import translate as _translate_mod
@@ -904,7 +904,7 @@ def _final_pass_body():
     try:
         spk_segs = diarize(audio, SR, backend=DIAR_BACKEND)
         assign_speakers(spk_segs, segs)
-    except Exception as e:
+    except Exception:
         log.exception("diarization failed; using single speaker")
         for s in segs:
             s.speaker = 0
@@ -923,7 +923,7 @@ def _final_pass_body():
         # must not silently overwrite each other's artifacts
         meeting_dir = os.path.join(OUTPUT_ROOT, f"meeting-{stamp}-{_dup}")
         _dup += 1
-    summary_path = write_outputs(meeting_dir, lang, text, timestamps, segs)
+    write_outputs(meeting_dir, lang, text, timestamps, segs)
     with open(os.path.join(meeting_dir, "audio.wav"), "wb") as f:
         sf.write(f, audio, SR, format="WAV", subtype="PCM_16")
     if live_utts:

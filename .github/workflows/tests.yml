@@ -7,25 +7,24 @@ on:
 
 jobs:
   unit:
+    # the whole unit suite runs with minimal deps — no ML models required
+    # (guarded tests skip themselves when optional packages are absent)
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.12", "3.13"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python-version }}
       - name: Install minimal deps (unit tests need no ML models)
         run: pip install flask requests numpy soundfile pytest
-      - name: Unit tests (no models required)
+      - name: Unit tests (every tests/test_*.py, new files included)
+        run: python -m pytest tests/ -q
+      - name: Syntax check (every module, including bootstrap CLI)
         run: |
-          python tests/test_auth.py
-          python tests/test_summarize.py
-          python tests/test_session.py
-          python tests/test_asr_join.py
-          python tests/test_live.py
-          python tests/test_translator.py
-          python tests/test_voices.py
-          python tests/test_tiers.py
-          python -m pytest tests/test_translate.py tests/test_report.py -q
-      - name: Syntax check
-        run: |
-          python -m py_compile server.py summarize.py asr_engine.py report.py diarize.py translate.py tiers.py live.py translator.py tts.py voices.py
+          python -m compileall -q . \
+            -x '(\.venv|__pycache__|certs|samples|docs|static)'
+          node --check static/app.js && node --check static/i18n.js

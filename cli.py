@@ -39,10 +39,9 @@ plain server.py flags — server.py keeps a single source of configuration.
 from __future__ import annotations
 
 import argparse
-import getpass
 import json
 import os
-import platform
+import re
 import secrets
 import shutil
 import signal
@@ -50,8 +49,9 @@ import socket
 import subprocess
 import sys
 import time
-import urllib.error
 import urllib.request
+
+__version__ = "1.0.0"
 
 REPO_DIR = os.path.dirname(os.path.abspath(__file__))
 SERVER_PY = os.path.join(REPO_DIR, "server.py")
@@ -132,6 +132,9 @@ def profiles_dir() -> str:
 
 
 def profile_path(name: str) -> str:
+    # profile names come from the command line — never let one walk the path
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name or ""):
+        raise SystemExit(f"invalid profile name {name!r} — use letters, digits, . _ -")
     return os.path.join(profiles_dir(), f"{name}.json")
 
 
@@ -203,8 +206,8 @@ def ask_port(label: str, default: int, avoid=()) -> int:
             return int(v)
         if not sys.stdin.isatty():
             taken = set(avoid)
-            cand = next((n for n in range(int(v) if v.isdigit() else default,
-                                          default + 100)
+            start = int(v) if v.isdigit() else default
+            cand = next((n for n in range(start, start + 100)
                          if n not in taken and port_free(n)), None)
             if cand:
                 print(info(f"port {v} busy — using the next free port {cand}"))
@@ -424,8 +427,8 @@ def print_urls(p: dict, when: str = "open"):
         print(dim(f"                    (mic capture needs HTTPS; one device at a "
                   f"time — {when} the {f'http://localhost:{port}'} page here too)"))
     else:
-        print(dim(f"                    (mic capture on other devices needs "
-                  f"--https-port — reconfigure with: seconded launch --reconfigure)"))
+        print(dim("                    (mic capture on other devices needs "
+                  "--https-port — reconfigure with: seconded launch --reconfigure)"))
 
 
 # ------------------------------------------------------------------ launch
@@ -568,7 +571,7 @@ def _pid_matches(pid: int) -> bool:
 
 def do_stop(argv) -> int:
     ap = argparse.ArgumentParser(prog="seconded stop", parents=[_COMMON])
-    args = ap.parse_args(argv)
+    ap.parse_args(argv)          # only shared flags (-p/-y/-V) apply
     pid = running_pid()
     if not pid:
         os.unlink(pidfile()) if os.path.exists(pidfile()) else None
@@ -736,6 +739,8 @@ _COMMON.add_argument("-p", "--profile", metavar="NAME",
                      help="config profile to use (default: 'default')")
 _COMMON.add_argument("-y", "--yes", action="store_true",
                      help="no questions — reuse the saved profile as-is")
+_COMMON.add_argument("-V", "--version", action="version",
+                     version=f"seconded {__version__}")
 
 
 def main(argv=None) -> int:

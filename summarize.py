@@ -26,7 +26,6 @@ OpenAI-compatible /v1/chat/completions endpoint — LM Studio, llama.cpp, vLLM,
 Ollama's /v1, etc. The model must be resident on the backend; for LM Studio
 (port 1234) the `lms` CLI is used to load it automatically.
 """
-import json
 import logging
 import re
 import shutil

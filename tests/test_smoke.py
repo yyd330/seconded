@@ -4,6 +4,9 @@
 Run with: python tests/test_smoke.py
 Requires: server running at http://localhost:8765 (default), or set
           SECONDED_URL env var.
+Under pytest these self-skip when no server is reachable; the slow
+end-to-end upload case additionally needs SECONDED_SMOKE_UPLOAD=1 so a
+plain `pytest tests/` stays fast everywhere.
 """
 import json
 import os
@@ -12,7 +15,25 @@ import urllib.request
 import urllib.error
 from urllib.parse import urljoin
 
+try:
+    import pytest                      # dev-only; standalone runs work without
+except ImportError:
+    pytest = None
+
 BASE = os.environ.get("SECONDED_URL", "http://localhost:8765")
+
+
+def _server_up() -> bool:
+    try:
+        urllib.request.urlopen(urljoin(BASE, "/api/state"), timeout=2).close()
+        return True
+    except Exception:
+        return False
+
+
+if pytest is not None and not _server_up():
+    pytest.skip(f"no Seconded server at {BASE} (start one, or set SECONDED_URL)",
+                allow_module_level=True)
 
 def get(path, expect=200):
     try:
@@ -120,6 +141,13 @@ def test_upload_pipeline():
     print(f"  Duration: {latest.get('duration_s')}s")
     print(f"  Language: {latest.get('language')}")
     print("  OK")
+
+if pytest is not None and not os.environ.get("SECONDED_SMOKE_UPLOAD"):
+    # full pipeline incl. diarization+summary: minutes, not milliseconds
+    test_upload_pipeline = pytest.mark.skipif(
+        True, reason="set SECONDED_SMOKE_UPLOAD=1 to run the slow e2e upload case"
+    )(test_upload_pipeline)
+
 
 if __name__ == "__main__":
     tests = [test_api_state, test_api_history]

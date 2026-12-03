@@ -4,6 +4,10 @@
 
 # Seconded — 每个决定，都有人附议。本地会议转写与摘要
 
+[![Tests](https://github.com/yyd330/seconded/actions/workflows/tests.yml/badge.svg)](https://github.com/yyd330/seconded/actions/workflows/tests.yml)
+[![Release](https://img.shields.io/github/v/release/yyd330/seconded)](https://github.com/yyd330/seconded/releases/latest)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
 完全本地化的**网页版**会议助手：在浏览器中从任意设备采集音频（或上传录音），在网页上获得实时字幕，然后收到**按说话人区分的转写文本 + AI 摘要**，语言与会议语言一致。不依赖任何云服务 — 语音识别在本地 CPU 上运行，摘要由你自己的本地大模型生成（任何 OpenAI 兼容 API）。
 
 ![Seconded — 实时录音或上传录音](docs/screenshot-main-zh-CN.png)
@@ -197,6 +201,11 @@ python server.py --auth-token "$(openssl rand -hex 16)"   # 或：export SECONDE
 设置令牌后，每个请求都必须携带：浏览器会看到样式化的登录页（cookie 保持 30 天）；脚本可传 `X-Seconded-Token: ***`、`Authorization: Bearer *** 或 `?token=***（用于 SSE）。错误令牌返回 401；比较采用恒定时间算法。systemd 可在服务单元中添加 `Environment=SECONDED_TOKEN=...`。
 
 注意服务器绑定 `0.0.0.0`（局域网其他设备需要）。即使有令牌，也建议用隧道（WireGuard、Tailscale）而不是向互联网端口转发。自签名根 CA 每次安装独立生成，永不离开你的机器。
+
+## 帮助与文档
+[疑难排查（英文）](docs/TROUBLESHOOTING.md) · [贡献指南（英文）](.github/CONTRIBUTING.md) ·
+[更新日志（英文）](CHANGELOG.md) · [安全策略](SECURITY.md) ·
+[报告 Bug](https://github.com/yyd330/seconded/issues/new?template=bug_report.yml)
 
 ## 许可证
 Seconded 采用 **MIT 许可证**（见 [LICENSE](LICENSE)）。你可以自由使用、复制、修改、合并、发布、分发、再许可和/或销售本软件的副本 — 包括商业用途 — 只需保留原始版权声明和本许可声明。仓库自带的 `samples/*.wav` 是为本项目生成的合成（文本转语音）音频，采用相同条款分发。

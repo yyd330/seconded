@@ -2,10 +2,22 @@
 
 # Seconded — every decision, seconded. Local meeting transcription & summarization
 
+[![Tests](https://github.com/yyd330/seconded/actions/workflows/tests.yml/badge.svg)](https://github.com/yyd330/seconded/actions/workflows/tests.yml)
+[![Release](https://img.shields.io/github/v/release/yyd330/seconded)](https://github.com/yyd330/seconded/releases/latest)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+![Python](https://img.shields.io/badge/python-3.10%20%E2%80%93%203.13-blue)
+
 A fully-local, **web-based** meeting assistant: capture audio from any device in the
 browser (or upload a recording), get live subtitles on a web page, then receive a
 **diarized transcript + AI summary** in the language of the meeting. No cloud services —
 ASR runs locally on CPU and summarization uses your own local LLM (any OpenAI-compatible API).
+
+```bash
+git clone https://github.com/yyd330/seconded && cd seconded && ./seconded
+```
+Windows: `git clone https://github.com/yyd330/seconded; cd seconded; .\seconded.ps1`
+— then `seconded launch` starts it anytime (guided setup runs on first launch;
+needs Python 3.10–3.13 — see [Quick start](#quick-start)).
 
 ![Seconded — record live or upload a recording](docs/screenshot-main.png)
 
@@ -72,7 +84,7 @@ Notes:
 - `live.py` — streaming live pipeline (issue #2): energy-VAD micro-segmentation,
   streaming ASR backends (sherpa-onnx / non-streaming fallback / scripted demo),
   online speaker centroids, utterance log
-- `summarize.py` — summarizer for any OpenAI-compatible backend: 7 templates,
+- `summarize.py` — summarizer for any OpenAI-compatible backend: 8 templates,
   language detection & output-language rules
 - `report.py` — Markdown/PDF rendering of transcript + summary (CJK-safe fonts)
 - `tiers.py` — model bundle registry + hardware auto-detection for the tiered
@@ -473,6 +485,16 @@ For systemd, add `Environment=SECONDED_TOKEN=...` to the service unit.
 Note the server binds `0.0.0.0` (needed for other devices on your LAN). Even with a
 token, prefer tunneling (WireGuard, Tailscale) over port-forwarding to the internet.
 The self-signed root CA is generated per-install and never leaves your machine.
+
+## Help & docs
+
+[Troubleshooting](docs/TROUBLESHOOTING.md) · [Contributing](.github/CONTRIBUTING.md) ·
+[Changelog](CHANGELOG.md) · [Security policy](SECURITY.md) ·
+[Report a bug](https://github.com/yyd330/seconded/issues/new?template=bug_report.yml) ·
+[Model licenses](NOTICES.md)
+
+For AI tools and automated readers: [AGENTS.md](AGENTS.md) (technical reference) and
+[`cli.py doctor`](docs/TROUBLESHOOTING.md) (live diagnostics — nothing leaves the machine).
 
 ## License
 Seconded is licensed under the **MIT License** (see [LICENSE](LICENSE)).

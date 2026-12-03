@@ -23,7 +23,13 @@ body:
     id: version
     attributes:
       label: Seconded version / commit
-      description: "`git rev-parse --short HEAD`"
+      description: "`seconded --version` (or `git rev-parse --short HEAD`)"
+  - type: textarea
+    id: doctor
+    attributes:
+      label: "`seconded doctor` output"
+      description: "Run `seconded doctor` (or `python cli.py doctor`) and paste — it pre-answers most questions."
+      render: shell
   - type: input
     id: environment
     attributes:

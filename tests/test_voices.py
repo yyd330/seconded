@@ -21,7 +21,6 @@ _TMP = tempfile.mkdtemp(prefix="seconded-voices-test-")
 os.environ["SECONDED_VOICES_DIR"] = os.path.join(_TMP, "voices")
 
 import voices                                          # noqa: E402
-import live                                            # noqa: E402
 
 SR = 16000
 

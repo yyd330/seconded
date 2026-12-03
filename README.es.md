@@ -4,6 +4,10 @@
 
 # Seconded — cada decisión, respaldada. Transcripción y resumen de reuniones en local
 
+[![Tests](https://github.com/yyd330/seconded/actions/workflows/tests.yml/badge.svg)](https://github.com/yyd330/seconded/actions/workflows/tests.yml)
+[![Release](https://img.shields.io/github/v/release/yyd330/seconded)](https://github.com/yyd330/seconded/releases/latest)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
 Un asistente de reuniones **basado en web** totalmente local: captura audio desde cualquier dispositivo en el navegador (o sube una grabación), obtén subtítulos en vivo en una página web y recibe una **transcripción con identificación de hablantes + resumen IA** en el idioma de la reunión. Sin servicios en la nube — el reconocimiento de voz (ASR) se ejecuta localmente en CPU y el resumen lo genera tu propio LLM local (cualquier API compatible con OpenAI).
 
 ![Seconded — grabar en directo o subir una grabación](docs/screenshot-main-es.png)
@@ -43,6 +47,13 @@ Notas:
 - `tests/` — pruebas unitarias (sin modelos): `test_summarize.py`, `test_auth.py`; `test_smoke.py` contra un servidor en marcha
 
 ## Inicio rápido
+```bash
+./seconded            # primera vez: crea el venv, instala dependencias y guía la
+                      # configuración (detecta hardware, busca tu LLM local, puertos)
+                      # Windows: .\seconded.ps1
+# Después: seconded launch (-d en segundo plano) · status · stop · doctor · --reconfigure
+```
+Manual:
 ```bash
 ./setup.sh                        # venv + dependencias (primera ejecución: los modelos se descargan bajo demanda)
 source .venv/bin/activate
@@ -190,6 +201,11 @@ python server.py --auth-token "$(openssl rand -hex 16)"   # o: export SECONDED_T
 Con un token definido, cada petición lo necesita: los navegadores ven una página de inicio de sesión con estilo (la cookie dura 30 días); los scripts pueden pasar `X-Seconded-Token: ***`, `Authorization: Bearer *** o `?token=*** (para SSE). Los tokens incorrectos devuelven 401; las comparaciones son de tiempo constante. Para systemd, añade `Environment=SECONDED_TOKEN=...` a la unidad del servicio.
 
 Ten en cuenta que el servidor escucha en `0.0.0.0` (necesario para otros dispositivos de tu red local). Incluso con token, prefiere un túnel (WireGuard, Tailscale) antes que reenviar puertos a internet. La CA raíz autofirmada se genera por instalación y nunca sale de tu máquina.
+
+## Ayuda y documentación
+[Solución de problemas (en inglés)](docs/TROUBLESHOOTING.md) · [Contribuir (en inglés)](.github/CONTRIBUTING.md) ·
+[Novedades (en inglés)](CHANGELOG.md) · [Política de seguridad](SECURITY.md) ·
+[Reportar un error](https://github.com/yyd330/seconded/issues/new?template=bug_report.yml)
 
 ## Licencia
 Seconded se licencia bajo la **Licencia MIT** (ver [LICENSE](LICENSE)). Eres libre de usar, copiar, modificar, fusionar, publicar, distribuir, sublicenciar y/o vender copias del Software — incluido el uso comercial — siempre que se mantengan incluidos el aviso de copyright original y este aviso de permiso. Los archivos `samples/*.wav` incluidos son audio sintético (síntesis de voz) generado para este repositorio y se distribuyen bajo los mismos términos.

@@ -130,6 +130,33 @@ def test_yes_defaults_no_profile():
     print("  OK")
 
 
+def test_profile_name_traversal_rejected():
+    """`-p ../evil` must never escape the profiles dir (voices.py lesson)."""
+    print("Testing profile name path-traversal rejection...")
+    for bad in ("../evil", "a/b", "..", "x\\y", ""):
+        try:
+            cli.profile_path(bad)
+            raise AssertionError(f"accepted {bad!r}")
+        except SystemExit:
+            pass
+    assert cli.profile_path("ok.name-1_2").endswith("ok.name-1_2.json")
+    print("  OK")
+
+
+def test_ask_port_slide_above_default():
+    """Scripted slide starts at the *requested* port even when > default
+    (a range bounded by the default could come up empty and loop)."""
+    print("Testing ask_port slide beyond the default bound...")
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    s.listen(1)
+    busy = s.getsockname()[1]
+    chosen = cli.ask_port("HTTP port", busy)       # non-tty: must slide once
+    assert chosen != busy and chosen > busy and cli.port_free(chosen)
+    s.close()
+    print("  OK")
+
+
 if __name__ == "__main__":
     tests = [
         test_profile_roundtrip_and_perms,
@@ -142,6 +169,8 @@ if __name__ == "__main__":
         test_status_reports_down,
         test_doctor_runs_without_profile,
         test_yes_defaults_no_profile,
+        test_profile_name_traversal_rejected,
+        test_ask_port_slide_above_default,
     ]
     failed = 0
     for t in tests:

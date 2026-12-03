@@ -141,9 +141,10 @@ into `~/.local/share/seconded/meetings/<timestamp>/`), and
 All wizard settings are just `server.py` flags/env — see *Options* below.
 (PDF export is the one feature not supported on Windows; everything else works.)
 
-## Always-on service (systemd, optional)
-Run `seconded.service` as a systemd user service to keep the server
-always available on your LAN:
+## Always-on service (optional)
+
+**Linux (systemd):** run `seconded.service` as a systemd user service to keep the
+server always available on your LAN:
 ```bash
 # from the repo clone: point the unit at YOUR path and install it
 sed "s|/PATH/TO/seconded|$PWD|" seconded.service > ~/.config/systemd/user/seconded.service
@@ -155,6 +156,13 @@ systemctl --user restart seconded    # after code changes
 Headless boxes: make sure `ffmpeg` (and `openssl` unless you use mkcert) are on
 the default PATH (`/usr/local/bin:/usr/bin:/bin`).
 Enable linger (`loginctl enable-linger $USER`) so it starts at boot and auto-restarts on crash.
+
+**macOS (launchd):** `com.seconded.server.plist` is the launchd counterpart — replace
+`/PATH/TO/seconded`, copy it to `~/Library/LaunchAgents/`, then
+`launchctl bootstrap gui/$HOME ~/Library/LaunchAgents/com.seconded.server.plist`
+(starts at login, relaunches on crash; `launchctl bootout gui/$HOME/com.seconded.server`
+to stop). Point a second LaunchAgent at your `llama-server` so the LLM comes up too, or
+use LM Studio/Ollama's own "start at login".
 
 ## Live meeting workflow
 Open **https://\<server-ip\>:8766/** in a browser — Mac, phone, or laptop.

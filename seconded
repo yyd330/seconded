@@ -1,0 +1,25 @@
+#!/bin/sh
+# Seconded launcher — first run creates .venv and installs deps,
+# then hands over to the real CLI (cli.py).
+#
+#   ./seconded              guided setup, then start the server
+#   ./seconded launch -d    start in the background
+#   ./seconded doctor       diagnose an install that won't start
+set -e
+cd "$(dirname "$0")"
+
+PYBIN=".venv/bin/python"
+
+# Missing or broken venv (moved machine, half-run setup): let setup.sh create it.
+if [ ! -x "$PYBIN" ] || ! "$PYBIN" -c '' >/dev/null 2>&1; then
+    ./setup.sh
+fi
+
+# venv alive but deps missing (setup interrupted): finish the install.
+if ! "$PYBIN" -c 'import flask, requests' >/dev/null 2>&1; then
+    echo "Finishing dependency install (several GB with torch — be patient)..."
+    "$PYBIN" -m pip install --upgrade pip >/dev/null
+    "$PYBIN" -m pip install -r requirements.txt
+fi
+
+exec "$PYBIN" cli.py "$@"

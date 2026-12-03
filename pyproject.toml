@@ -1,0 +1,43 @@
+# NOTE: install EDITABLE (pip install -e . / pipx install -e .) — the web UI
+# (static/) and the HTTPS cert dir live next to the code, like in a git clone.
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "seconded"
+version = "1.0.0"
+description = "Fully-local meeting transcription, speaker diarization and AI summaries — with real-time subtitles and translated voice"
+readme = "README.md"
+requires-python = ">=3.10,<3.14"
+license = { text = "MIT" }
+authors = [{ name = "Seconded contributors" }]
+dependencies = [
+    "flask>=3.0",
+    "requests>=2.31",
+    "qwen-asr>=0.0.6",
+    "faster-whisper>=1.0",
+    "speechbrain>=1.0",
+    "silero-vad>=5.0",
+    "scikit-learn>=1.3",
+    "sherpa-onnx>=1.10",
+    "huggingface_hub>=0.23",
+    "soundfile>=0.12",
+    "librosa>=0.10",
+    "scipy>=1.10",
+    "numpy>=1.24",
+]
+
+[project.optional-dependencies]
+# needs system pango/cairo; PDF export is not supported on Windows
+pdf = ["weasyprint>=60.0"]
+
+[project.scripts]
+seconded = "cli:main"
+
+[tool.setuptools]
+py-modules = [
+    "cli", "server", "summarize", "translate", "translator", "live",
+    "diarize", "voices", "tts", "tiers", "asr_engine", "report",
+]

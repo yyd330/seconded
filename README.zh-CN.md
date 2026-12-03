@@ -44,6 +44,13 @@
 
 ## 快速开始
 ```bash
+./seconded                        # 首次运行：自动建 venv + 安装依赖，然后进入交互式引导设置
+                                  # （检测硬件、自动发现本地大模型、设置端口），随后启动服务
+# Windows: .\seconded.ps1
+# 常用命令：seconded launch -d（后台运行）· status · stop · doctor（自检）· --reconfigure（重新设置）
+```
+手动方式：
+```bash
 ./setup.sh                        # 创建 venv + 安装依赖（首次运行：模型按需下载）
 source .venv/bin/activate
 

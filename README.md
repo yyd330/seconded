@@ -59,6 +59,9 @@ Notes:
   and Firefox cannot, on any platform.
 
 ## Files
+- `cli.py` — the `seconded` command: guided first-run setup, config profiles
+  (`~/.config/seconded/profiles/`), launch/stop/status, `doctor` (stdlib-only so
+  it can diagnose a broken install)
 - `server.py` — Flask server: SSE live subtitles, stream ingest, file upload (ffmpeg audio
   extraction), final pipeline, per-session downloads (md/pdf/vtt/wav)
 - `asr_engine.py` — pluggable ASR backends: `qwen` (Qwen3-ASR + ForcedAligner) and
@@ -87,7 +90,8 @@ Notes:
 - `static/i18n.js` — UI translations (English / 简体中文 / 繁體中文 / Español)
 - `tests/` — unit tests (no models needed): `test_summarize.py`, `test_auth.py`,
   `test_session.py`, `test_live.py`, `test_translator.py`, `test_voices.py`,
-  `test_tiers.py`, `test_asr_join.py`, `test_translate.py`, `test_report.py`;
+  `test_tiers.py`, `test_asr_join.py`, `test_translate.py`, `test_report.py`,
+  `test_cli.py`;
   `test_smoke.py` hits a running server
 
 ## Quick start
@@ -96,21 +100,33 @@ Requires **Python 3.10–3.13** (3.12 recommended) and `ffmpeg` on PATH for
 video/audio upload (`.mkv`, `.mov`, `.mp3`, ...). Models download on first run.
 
 ```bash
-./setup.sh                        # macOS/Linux: venv + deps (probes your python3)
-source .venv/bin/activate
-
-# Test with a local audio file (full pipeline: final pass → diarize → summary):
-python server.py --file samples/sample_meeting_mixed.wav
-# Artifacts land in ~/.local/share/seconded/meetings/<timestamp>/  (override: MEETINGS_OUTPUT_DIR)
-#   transcript.txt  transcript.vtt  summary.md  audio.wav  meta.json
-
-# Live mode (what the systemd service runs):
-python server.py --https-port 8766
-# the log prints the https://<your-lan-ip>:8766/ URL to open on phones/laptops
+./seconded            # macOS/Linux — first run: guided setup, then it starts
+```
+```powershell
+.\seconded.ps1        # Windows — same (powershell -ExecutionPolicy Bypass -File .\seconded.ps1)
 ```
 
-**Windows:** run `powershell -ExecutionPolicy Bypass -File setup.ps1`, then
-`.venv\Scripts\python.exe server.py --https-port 8766`
+The first run creates `.venv`, installs dependencies, then a short wizard
+checks your hardware (picks a model tier), sets ports, **finds your local LLM**
+(LM Studio / Ollama / llama-server), optionally enables HTTPS for phone mic
+capture and an access token — then starts the server and prints the URLs:
+
+```
+  This computer : http://localhost:8765
+  Other devices : https://192.168.1.88:8766/   ← open this on a phone/laptop
+```
+
+Next time `./seconded launch` just starts it again (`-d` for background;
+`seconded status` / `seconded stop` to manage; `--reconfigure` to redo setup).
+`seconded doctor` answers "why won't it start?" in one table.
+Want a global `seconded` command? `pipx install -e .` (or `pip install -e .`).
+
+Prefer doing it by hand? `./setup.sh` then
+`python server.py --file samples/sample_meeting_mixed.wav` runs the whole
+pipeline on the bundled sample meeting (transcript → diarization → summary
+into `~/.local/share/seconded/meetings/<timestamp>/`), and
+`python server.py --https-port 8766` is plain live mode.
+All wizard settings are just `server.py` flags/env — see *Options* below.
 (PDF export is the one feature not supported on Windows; everything else works.)
 
 ## Always-on service (systemd, optional)

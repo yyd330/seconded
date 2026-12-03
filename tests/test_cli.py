@@ -1,0 +1,153 @@
+#!/usr/bin/env python3
+"""Unit tests for cli.py — the `seconded` launcher/doctor.
+
+Stdlib-only and hermetic: SECONDED_HOME points at a temp dir so profiles
+and pidfiles never touch the real config. Run with: python tests/test_cli.py
+"""
+import json
+import os
+import socket
+import sys
+import tempfile
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+_TMP = tempfile.mkdtemp(prefix="seconded-cli-test-")
+os.environ["SECONDED_HOME"] = _TMP
+
+import cli
+
+
+def test_profile_roundtrip_and_perms():
+    print("Testing profile save/load + 0600 perms...")
+    p = {"name": "home", "tier": "auto", "port": 8765, "https_port": 8766,
+         "llm": {"url": "http://x/v1/chat/completions", "model": "m"}, "token": "s3cret"}
+    path = cli.save_profile(p)
+    assert cli.load_profile("home") == p
+    assert cli.load_profile("nope") is None
+    if os.name != "nt":
+        assert oct(os.stat(path).st_mode & 0o777) == "0o600"
+    names = cli.list_profiles()
+    assert "home" in names
+    print("  OK")
+
+
+def test_server_args_compile():
+    print("Testing profile → server flag compilation...")
+    a = cli.server_args({"tier": "balanced", "port": 9000, "https_port": 9001,
+                         "llm": {"url": "http://h:1234/v1/chat/completions", "model": "mm"},
+                         "token": "tk"})
+    assert a[:2] == ["--port", "9000"]
+    for pair in (["--https-port", "9001"], ["--tier", "balanced"],
+                 ["--summary-url", "http://h:1234/v1/chat/completions"],
+                 ["--summary-model", "mm"], ["--llm-url", "http://h:1234/v1/chat/completions"],
+                 ["--llm-model", "mm"], ["--auth-token", "tk"]):
+        assert pair == a[a.index(pair[0]):a.index(pair[0]) + 2], pair
+    # no LLM / no token / no https → clean minimal args
+    b = cli.server_args({"tier": "auto", "port": 8765})
+    assert b == ["--port", "8765", "--tier", "auto"], b
+    print("  OK")
+
+
+def test_chat_url_normalization():
+    print("Testing chat URL normalization...")
+    assert cli.chat_url("http://h:1/v1") == "http://h:1/v1/chat/completions"
+    assert cli.chat_url("http://h:1") == "http://h:1/v1/chat/completions"
+    assert cli.chat_url("http://h:1/v1/chat/completions") == "http://h:1/v1/chat/completions"
+    print("  OK")
+
+
+def test_probe_llm_absent_server():
+    print("Testing probe_llm against a dead port...")
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    assert cli.probe_llm(f"http://127.0.0.1:{port}/v1", timeout=0.3) is None
+    print("  OK")
+
+
+def test_probe_llm_parses_models():
+    print("Testing probe_llm parses an OpenAI-style /models body...")
+    orig = cli.http_get
+    body = json.dumps({"data": [{"id": "alpha"}, {"id": "beta"}]}).encode()
+    cli.http_get = lambda url, timeout=2.0: (200, body)
+    try:
+        assert cli.probe_llm("http://x/v1/chat/completions") == ["alpha", "beta"]
+    finally:
+        cli.http_get = orig
+    print("  OK")
+
+
+def test_port_helpers():
+    print("Testing port_free / port_open / ask_port conflict slide...")
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    s.listen(1)
+    port = s.getsockname()[1]
+    assert cli.port_open(port)
+    assert not cli.port_free(port)       # live listener must count as busy
+    # scripted (non-tty) run against a port in the avoid-set must skip it
+    # (that's how the profile keeps http and https apart), and not hang
+    chosen = cli.ask_port("HTTPS port", port, avoid={port})
+    assert chosen != port and cli.port_free(chosen)
+    s.close()
+    print("  OK")
+
+
+def test_main_routing():
+    print("Testing command routing...")
+    assert cli.main(["bogus-command"]) == 2
+    print("  OK")
+
+
+def test_status_reports_down():
+    print("Testing `status` on a free port reports not-running (exit 1)...")
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    cli.save_profile({"name": "down", "port": port, "https_port": None})
+    assert cli.main(["status", "-p", "down"]) == 1
+    print("  OK")
+
+
+def test_doctor_runs_without_profile():
+    print("Testing doctor with no profile...")
+    rc = cli.main(["doctor", "-p", "nonexistent"])
+    assert rc in (0, 1)          # 1 only if a hard check fails
+    print("  OK")
+
+
+def test_yes_defaults_no_profile():
+    """--yes without a saved profile must compile a sane default profile."""
+    print("Testing --yes default profile...")
+    p = {"name": "d", "tier": "auto", "port": cli.DEFAULT_PORT,
+         "https_port": cli.DEFAULT_HTTPS_PORT, "llm": None, "token": None}
+    a = cli.server_args(p)
+    assert a == ["--port", str(cli.DEFAULT_PORT), "--tier", "auto",
+                 "--https-port", str(cli.DEFAULT_HTTPS_PORT)], a
+    print("  OK")
+
+
+if __name__ == "__main__":
+    tests = [
+        test_profile_roundtrip_and_perms,
+        test_server_args_compile,
+        test_chat_url_normalization,
+        test_probe_llm_absent_server,
+        test_probe_llm_parses_models,
+        test_port_helpers,
+        test_main_routing,
+        test_status_reports_down,
+        test_doctor_runs_without_profile,
+        test_yes_defaults_no_profile,
+    ]
+    failed = 0
+    for t in tests:
+        try:
+            t()
+        except Exception as e:
+            print(f"  FAIL {t.__name__}: {e}")
+            failed += 1
+    sys.exit(1 if failed else 0)

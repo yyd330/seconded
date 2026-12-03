@@ -157,6 +157,40 @@ def test_ask_port_slide_above_default():
     print("  OK")
 
 
+def test_ctrl_c_cancels_instead_of_defaulting():
+    """Ctrl-C at a prompt means CANCEL (exit 130), not 'accept the default
+    and keep going' — that was 'even Ctrl-C cannot force quit the setup'."""
+    print("Testing Ctrl-C during prompts...")
+    import builtins
+
+    class _TTY:
+        def isatty(self):
+            return True
+
+    orig, orig_stdin = builtins.input, cli.sys.stdin
+    cli.sys.stdin = _TTY()           # force the interactive branch
+    builtins.input = lambda *a: (_ for _ in ()).throw(KeyboardInterrupt())
+    try:
+        try:
+            cli.ask("Port?", default="8765")
+            raise AssertionError("ask() swallowed KeyboardInterrupt")
+        except KeyboardInterrupt:
+            pass                       # correct: it propagates
+    finally:
+        builtins.input = orig
+        cli.sys.stdin = orig_stdin
+
+    orig_launch = cli.do_launch
+    def interrupted(argv):
+        raise KeyboardInterrupt
+    cli.do_launch = interrupted
+    try:
+        assert cli.main(["launch"]) == 130
+    finally:
+        cli.do_launch = orig_launch
+    print("  OK")
+
+
 if __name__ == "__main__":
     tests = [
         test_profile_roundtrip_and_perms,
@@ -171,6 +205,7 @@ if __name__ == "__main__":
         test_yes_defaults_no_profile,
         test_profile_name_traversal_rejected,
         test_ask_port_slide_above_default,
+        test_ctrl_c_cancels_instead_of_defaulting,
     ]
     failed = 0
     for t in tests:

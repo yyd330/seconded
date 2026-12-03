@@ -57,10 +57,13 @@ def test_translates_and_validates_payload():
     try:
         out = translate.translate("hello", source="en", target="zh")
         assert out == "你好"
-        assert seen["max_tokens"] >= 512
+        # tokens are scaled to the input (loop-damage bound) and capped:
+        assert seen["max_tokens"] == 96          # 5-char input -> minimal budget
         assert any(m["role"] == "system" and "interpreter" in m["content"]
                    for m in seen["messages"])
         assert seen["messages"][-1]["content"] == "hello"
+        translate.translate("x" * 2000, source="en", target="zh")
+        assert seen["max_tokens"] == 2048        # long input -> full TRANSLATE_MAX_TOKENS
     finally:
         translate._post = orig
 
@@ -126,6 +129,51 @@ def test_target_languages_table():
     for code in ("zh", "zh-TW", "es", "en", "fr", "ja"):
         assert code in translate.TARGET_LANGUAGES
     assert translate.TARGET_LANGUAGES["zh-TW"].startswith("Traditional")
+
+
+def test_thinking_param_demotion():
+    """A 400 naming ONE thinking-off param drops only that variant. Dropping
+    both at once silently re-enables thinking — the slow, repetition-prone
+    mode behind 'translations are slow and full of repeated words'."""
+    orig = (translate._thinking_mode, translate._send_reasoning_off)
+    try:
+        translate._thinking_mode, translate._send_reasoning_off = "both", True
+        assert translate._demote_thinking('unknown key: chat_template_kwargs')
+        assert translate._thinking_mode == "reasoning"
+        assert translate._no_thinking_extras() == {"reasoning": {"effort": "none"}}
+        assert translate._demote_thinking('unknown key: reasoning')
+        assert translate._thinking_mode == "template"
+        assert translate._no_thinking_extras() == {
+            "chat_template_kwargs": {"enable_thinking": False}}
+        assert translate._demote_thinking("bad request") is False
+        assert translate._thinking_mode == "none"
+    finally:
+        translate._thinking_mode, translate._send_reasoning_off = orig
+
+
+def test_partial_thinking_rejection_keeps_other_variant():
+    """Backend rejects chat_template_kwargs only -> the retry still sends
+    `reasoning` (not a naked thinking-on request)."""
+    calls = []
+
+    def fake_post(payload):
+        calls.append(payload)
+        if "chat_template_kwargs" in payload:
+            raise translate._ReasoningParamRejected("unknown key chat_template_kwargs")
+        return _ok("hola")
+
+    orig_post = translate._post
+    orig = (translate._thinking_mode, translate._send_reasoning_off)
+    translate._post = fake_post
+    translate._thinking_mode, translate._send_reasoning_off = "both", True
+    try:
+        assert translate.translate("hello", target="es") == "hola"
+        assert len(calls) == 2
+        assert "reasoning" in calls[1] and "chat_template_kwargs" not in calls[1]
+        assert translate._thinking_mode == "reasoning"
+    finally:
+        translate._post = orig_post
+        translate._thinking_mode, translate._send_reasoning_off = orig
 
 
 if __name__ == "__main__":

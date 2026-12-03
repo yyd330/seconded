@@ -160,9 +160,12 @@ Enable linger (`loginctl enable-linger $USER`) so it starts at boot and auto-res
 **macOS (launchd):** `com.seconded.server.plist` is the launchd counterpart — replace
 `/PATH/TO/seconded`, copy it to `~/Library/LaunchAgents/`, then
 `launchctl bootstrap gui/$HOME ~/Library/LaunchAgents/com.seconded.server.plist`
-(starts at login, relaunches on crash; `launchctl bootout gui/$HOME/com.seconded.server`
-to stop). Point a second LaunchAgent at your `llama-server` so the LLM comes up too, or
-use LM Studio/Ollama's own "start at login".
+(starts at login, relaunches on crash). Skip this step unless you actually want
+always-on: a KeepAlive agent deliberately survives `kill`. When you do want it
+down, `seconded stop` boots the agent out and stops the server in one step (or
+`launchctl bootout gui/$HOME/com.seconded.server`). Point a second LaunchAgent at
+your `llama-server` so the LLM comes up too, or use LM Studio/Ollama's own
+"start at login".
 
 ## Live meeting workflow
 Open **https://\<server-ip\>:8766/** in a browser — Mac, phone, or laptop.

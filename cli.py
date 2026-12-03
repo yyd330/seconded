@@ -83,7 +83,8 @@ def dim(s):   return c("2", s)
 
 def ask(text: str, default: str = None, tty_only: bool = True) -> str:
     """Line prompt. Non-TTY (CI, piped) falls back to the default so the
-    CLI stays scriptable; EOF/Ctrl-C at a prompt also means 'keep default'."""
+    CLI stays scriptable, and EOF (closed pipe) also means 'keep default';
+    Ctrl-C is NOT swallowed — it cancels the wizard (exit 130)."""
     if default is not None:
         text = f"{text} [{default}] "
     else:
@@ -93,9 +94,11 @@ def ask(text: str, default: str = None, tty_only: bool = True) -> str:
         return default if default is not None else ""
     try:
         val = input(text).strip()
-    except (EOFError, KeyboardInterrupt):
+    except EOFError:               # closed pipe (scripted run): keep defaults
         print()
         return default if default is not None else ""
+    # NOTE: KeyboardInterrupt deliberately propagates — Ctrl-C means
+    # "cancel the wizard", not "answer with the default" (main() exits 130).
     return val or (default if default is not None else "")
 
 
@@ -567,11 +570,26 @@ def _pid_matches(pid: int) -> bool:
         return False
 
 
+def _bootout_launchd(label: str = "com.seconded.server"):
+    """If the server runs under a launchd KeepAlive agent (macOS), plain
+    kill/terminate just makes launchd respawn it — boot the agent out first
+    so `seconded stop` really stops it. No-op when the agent isn't loaded."""
+    if os.name != "posix" or not shutil.which("launchctl"):
+        return
+    try:
+        subprocess.run(["launchctl", "bootout", f"gui/{os.getuid()}/{label}"],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                       timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
 # -------------------------------------------------------- stop / status
 
 def do_stop(argv) -> int:
     ap = argparse.ArgumentParser(prog="seconded stop", parents=[_COMMON])
     ap.parse_args(argv)          # only shared flags (-p/-y/-V) apply
+    _bootout_launchd()
     pid = running_pid()
     if not pid:
         os.unlink(pidfile()) if os.path.exists(pidfile()) else None
@@ -755,7 +773,12 @@ def main(argv=None) -> int:
         return 2
     else:                      # `seconded` / `seconded --yes` = launch
         cmd, rest = "launch", argv
-    return sub[cmd](rest)
+    try:
+        return sub[cmd](rest)
+    except KeyboardInterrupt:
+        # Ctrl-C anywhere in the wizard/launcher = leave, change nothing.
+        print(dim("\ninterrupted — nothing was changed."))
+        return 130
 
 
 if __name__ == "__main__":

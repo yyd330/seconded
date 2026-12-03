@@ -6,7 +6,8 @@
        cp com.seconded.server.plist ~/Library/LaunchAgents/com.seconded.server.plist
        launchctl bootstrap gui/$HOME ~/Library/LaunchAgents/com.seconded.server.plist
 
-     Logs: ~/Library/Logs/seconded.log · stop: launchctl bootout gui/$HOME/com.seconded.server
+     Logs: ~/Library/Logs/seconded.log · stop: `seconded stop` (boots the agent
+     out for you) or launchctl bootout gui/$HOME/com.seconded.server
      Your LLM server (LM Studio / Ollama) has its own autostart options —
      Seconded just calls whatever endpoint you point it at. -->
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

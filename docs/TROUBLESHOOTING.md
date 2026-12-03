@@ -76,6 +76,15 @@ run of failures. Start LM Studio / Ollama / `llama-server` (or install a
 LaunchAgent so it starts at login), then switch it back on. `seconded doctor`
 shows the models it can see right now.
 
+**Live translation is slow, one block fills with repeated words, or the dubbed voice stutters**
+Small/quantized models sometimes fall into a repetition loop, or into hidden
+“thinking” output (slow, and loop-prone). Seconded now guards both ways: each
+turn gets a token budget scaled to its length, the stream is cut at the
+second occurrence of the same sentence (dubbing hears it once), and a backend
+that rejects one thinking-off parameter keeps the other instead of silently
+re-enabling thinking. If it still happens often, try a larger/less-quantized
+model.
+
 **Summary is the model's internal thinking / truncated**
 Reasoning models need the thinking switch: for llama.cpp use
 `--chat-template-kwargs '{"enable_thinking": false}'` on the server, or a

@@ -335,6 +335,61 @@ def test_probe_actionable_errors():
     print("  OK")
 
 
+def test_translator_loop_cutoff():
+    """A degenerated backend (same sentence forever, like a small model in a
+    repetition loop) is cut at the repeat: dubbing hears the sentence ONCE
+    and the transcript block stays short instead of a wall of repeats."""
+    print("Testing translator repetition-loop cutoff...")
+    spoken, results = [], []
+
+    def loopchat(messages, emit=None):
+        for _ in range(500):
+            emit("Buenas noches a todos.")
+        return "Buenas noches a todos. " * 500
+
+    tr = translator.StreamingTranslator(
+        target="es", chat=loopchat,
+        on_result=lambda utt, text, s: results.append(text),
+        on_sentence=lambda s, utt: spoken.append(s))
+    tr.feed({"text": "Good evening everyone", "start": 0.0})
+    deadline = time.time() + 5
+    while not results and time.time() < deadline:
+        time.sleep(0.05)
+    tr.stop()
+    assert results == ["Buenas noches a todos."], results
+    assert spoken == ["Buenas noches a todos."]   # dubbing never stutters
+    assert tr.snapshot()["loops"] == 1
+    print("  OK")
+
+
+def test_translator_output_budget():
+    """A runaway backend that never repeats is still cut at the char budget
+    — one block can never balloon into 'a million repeated words'."""
+    print("Testing translator output budget...")
+    results, spoken = [], []
+
+    def ramble(messages, emit=None):
+        out = []
+        for i in range(2000):
+            s = f"unique sentence number {i} goes on and on and on. "
+            out.append(s)
+            emit(s.strip())
+        return "".join(out)
+
+    tr = translator.StreamingTranslator(
+        target="es", chat=ramble,
+        on_result=lambda utt, text, s: results.append(text),
+        on_sentence=lambda s, utt: spoken.append(s))
+    tr.feed({"text": "short one", "start": 0.0})
+    deadline = time.time() + 5
+    while not results and time.time() < deadline:
+        time.sleep(0.05)
+    tr.stop()
+    assert results and len(results[0]) < 500, len(results[0])
+    assert tr.snapshot()["loops"] == 1
+    print("  OK")
+
+
 if __name__ == "__main__":
     for fn in [test_sentence_splitter,
                test_streaming_translator_context_and_results,
@@ -342,6 +397,7 @@ if __name__ == "__main__":
                test_llm_slot_resolution, test_chat_stream_parses_sse,
                test_llama_server_cmd, test_fake_tts_backend, test_tts_dispatch,
                test_tts_chunking,
-               test_server_dubbing_wiring, test_probe_actionable_errors]:
+               test_server_dubbing_wiring, test_probe_actionable_errors,
+               test_translator_loop_cutoff, test_translator_output_budget]:
         fn()
     print("\nAll translator/TTS tests passed.")

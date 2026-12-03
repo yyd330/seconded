@@ -78,19 +78,37 @@ TRANSLATE_MAX_TOKENS = int(os.environ.get("TRANSLATE_MAX_TOKENS", "2048"))
 TRANSLATE_MAX_CONCURRENCY = int(os.environ.get("TRANSLATE_MAX_CONCURRENCY", "2"))
 
 _sem = threading.Semaphore(TRANSLATE_MAX_CONCURRENCY)
-# Some backends reject the OpenAI-style `reasoning` param; remember the first
-# rejection and stop sending it (saves 10-30x the tokens on reasoning models).
-_send_reasoning_off = True
+_send_reasoning_off = True           # False only once every variant was rejected
+_thinking_mode = "both"              # both | reasoning | template | none
 _reasoning_off_lock = threading.Lock()
 
 
 def _no_thinking_extras() -> dict:
     """Request-body extras that turn hidden chain-of-thought off, phrased
     both ways: OpenAI-style `reasoning` (LM Studio) and llama.cpp's
-    `chat_template_kwargs` (Qwen3 etc. ignore `reasoning`). Servers that
-    validate unknown fields get a 400 and we stop sending both."""
-    return {"reasoning": {"effort": "none"},
-            "chat_template_kwargs": {"enable_thinking": False}}
+    `chat_template_kwargs` (Qwen3 etc. ignore `reasoning`). A strict
+    validator gets the offending variant dropped one at a time — dropping
+    both silently re-enables thinking, which is the slow, flood-y failure
+    mode behind "translations are slow and full of repeated words"."""
+    kw = {"chat_template_kwargs": {"enable_thinking": False}}
+    op = {"reasoning": {"effort": "none"}}
+    return {"both": {**op, **kw}, "reasoning": dict(op),
+            "template": dict(kw), "none": {}}[_thinking_mode]
+
+
+def _demote_thinking(body: str) -> bool:
+    """Remember which thinking-off param the backend rejected; returns True
+    when some variant is still being sent."""
+    global _thinking_mode, _send_reasoning_off
+    b = (body or "").lower()
+    if "chat_template" in b:
+        _thinking_mode = "reasoning" if _thinking_mode in ("both", "template") else "none"
+    elif "reasoning" in b:
+        _thinking_mode = "template" if _thinking_mode in ("both", "reasoning") else "none"
+    else:
+        _thinking_mode = "none"
+    _send_reasoning_off = _thinking_mode != "none"
+    return _send_reasoning_off
 
 
 def _rejected_reasoning(text: str) -> bool:
@@ -186,8 +204,12 @@ def translate(text: str, source: str = "auto", target: str = "en") -> "str | Non
             {"role": "user", "content": text},
         ]
         _url, model = chat_endpoint()
+        # tokens scaled to the input: a small model stuck in a repetition
+        # loop then burns its whole budget on ONE block; a flat 2048 lets
+        # one bad turn flood the transcript and the dubbing queue
+        cap = min(TRANSLATE_MAX_TOKENS, max(96, 64 + 4 * len(text)))
         base = {"model": model, "messages": messages,
-                "max_tokens": TRANSLATE_MAX_TOKENS, "temperature": 0.2}
+                "max_tokens": cap, "temperature": 0.2}
         try:
             if _send_reasoning_off:
                 # OpenAI-style reasoning off: reasoning models spend 10-30x
@@ -195,11 +217,12 @@ def translate(text: str, source: str = "auto", target: str = "en") -> "str | Non
                 data = _post({**_no_thinking_extras(), **base})
             else:
                 data = _post(dict(base))
-        except _ReasoningParamRejected:
+        except _ReasoningParamRejected as e:
             with _reasoning_off_lock:
-                _send_reasoning_off = False
-            log.info("backend rejected the reasoning param; sending translations without it")
-            data = _post(dict(base))
+                still = _demote_thinking(e.body)
+            log.info("backend rejected a thinking param (%s); retrying (%s)",
+                     e.body[:80] or "?", _thinking_mode)
+            data = _post({**_no_thinking_extras(), **base} if still else dict(base))
         out = _s._extract_text(data)
         if out.strip().lower().lstrip("[(").startswith("no translation"):
             return ""
@@ -209,7 +232,9 @@ def translate(text: str, source: str = "auto", target: str = "en") -> "str | Non
 
 
 class _ReasoningParamRejected(Exception):
-    pass
+    def __init__(self, body: str = ""):
+        super().__init__(body[:200])
+        self.body = body or ""
 
 
 def _post(payload: dict) -> dict:
@@ -221,7 +246,7 @@ def _post(payload: dict) -> dict:
     except requests.exceptions.RequestException as e:
         raise RuntimeError(f"translation backend unreachable: {e}")
     if r.status_code == 400 and _rejected_reasoning(r.text):
-        raise _ReasoningParamRejected()
+        raise _ReasoningParamRejected(r.text[:400])
     if r.status_code != 200:
         raise RuntimeError(f"translation backend returned {r.status_code}: "
                            f"{r.text[:200]}")
@@ -252,7 +277,7 @@ def chat_stream(messages, on_token, max_tokens: int = None,
             raise RuntimeError(f"translation backend unreachable: {e}")
         if r.status_code == 400 and _rejected_reasoning(r.text):
             r.close()          # don't strand the streamed connection on GC
-            raise _ReasoningParamRejected()
+            raise _ReasoningParamRejected(r.text[:400])
         return r
 
     try:
@@ -260,14 +285,15 @@ def chat_stream(messages, on_token, max_tokens: int = None,
             r = _open({**_no_thinking_extras(), **base})
         else:
             r = _open(dict(base))
-    except _ReasoningParamRejected:
+    except _ReasoningParamRejected as e:
         with _reasoning_off_lock:
-            _send_reasoning_off = False
-        log.info("backend rejected the reasoning param; streaming without it")
+            still = _demote_thinking(e.body)
+        log.info("backend rejected a thinking param (%s); streaming as %s",
+                 e.body[:80] or "?", _thinking_mode)
         try:
-            r = _open(dict(base))
-        except _ReasoningParamRejected as e:
-            raise RuntimeError("translation backend returned 400 twice") from e
+            r = _open({**_no_thinking_extras(), **base} if still else dict(base))
+        except _ReasoningParamRejected as e2:
+            raise RuntimeError("translation backend returned 400 twice") from e2
     with r:
         full = []
 

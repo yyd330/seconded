@@ -6,6 +6,18 @@ versions follow [SemVer](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+- Live translation latency & degenerate output: small models that slipped
+  into hidden "thinking" mode or a repetition loop produced multi-second
+  stalls, transcript blocks stuffed with repeated words, and stuttering
+  dubbing. Thinking-off parameters now degrade one at a time (never both at
+  once), each turn's token budget scales with its input, and the streaming
+  translator cuts a degenerated stream at the first repeated sentence.
+- `Ctrl-C` during `seconded launch` setup now cancels (exit 130) instead of
+  silently answering every remaining question with its default.
+- `seconded stop` (and Ctrl-C handling around it) now boots out an installed
+  launchd KeepAlive agent first, so stopping actually stops the server.
+
 ## [1.0.0] — 2026-12-03
 
 The real-time release: live subtitles ~0.5 s behind speech, translated text

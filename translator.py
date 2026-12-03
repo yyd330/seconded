@@ -41,6 +41,7 @@ import atexit
 import logging
 import os
 import queue
+import re
 import shutil
 import subprocess
 import threading
@@ -116,7 +117,7 @@ class StreamingTranslator:
         self._lock = threading.Lock()
         self._lat = []
         self.stats = {"translated": 0, "failed": 0, "skipped_full": 0,
-                      "sentences": 0, "avg_latency": None}
+                      "sentences": 0, "loops": 0, "avg_latency": None}
         self._thread = threading.Thread(target=self._run, daemon=True,
                                         name="stream-translator")
         self._thread.start()
@@ -174,11 +175,16 @@ class StreamingTranslator:
         import translate as _t
         split = SentenceSplitter()
         emit = emit or (lambda s: None)
+        # keep worst-case latency bounded: an utterance is short, so it never
+        # needs the full TRANSLATE_MAX_TOKENS — a small model stuck in a
+        # repetition loop could otherwise decode ~100 s into one block
+        tl = len(messages[-1]["content"]) if messages else 0
+        cap = max(64, min(_t.TRANSLATE_MAX_TOKENS, 48 + 2 * tl))
 
         def on_token(piece):
             for s in split.feed(piece):
                 emit(s)
-        full = _t.chat_stream(messages, on_token)
+        full = _t.chat_stream(messages, on_token, max_tokens=cap)
         tail = split.flush()
         if tail:
             emit(tail)
@@ -214,11 +220,30 @@ class StreamingTranslator:
     def _work(self, utt: dict):
         text = utt["text"].strip()
         sentences = []
+        # Degeneration guard: small models occasionally fall into a
+        # repetition loop — the same sentence again and again. Cutting the
+        # stream at the SECOND occurrence keeps the dubbing from stuttering
+        # (every emitted sentence is spoken!) and stops one broken block
+        # from eating minutes of decode, instead of running to max_tokens.
+        budget = 160 + 4 * len(text)          # chars we tolerate for one turn
+        seen_norm = []
+        used = [0]
+
+        class _Degenerated(Exception):
+            pass
 
         def emit(sentence):
             sentence = (sentence or "").strip()
             if not sentence:
                 return
+            norm = re.sub(r"[\W_]+", "", sentence.casefold())
+            if norm and norm in seen_norm:
+                raise _Degenerated(f"repeated sentence {sentence[:40]!r}")
+            if used[0] > budget:
+                raise _Degenerated("output budget exceeded")
+            used[0] += len(sentence)
+            if norm:
+                seen_norm.append(norm)
             self.stats["sentences"] += 1
             sentences.append(sentence)
             if self.on_sentence:
@@ -228,25 +253,42 @@ class StreamingTranslator:
                     log.exception("on_sentence callback failed")
 
         t0 = time.time()
-        out = (self._chat(self._messages(text), emit) or "").strip()
+        degenerated = None
+        try:
+            out = (self._chat(self._messages(text), emit) or "").strip()
+        except _Degenerated as d:
+            degenerated = str(d)
+            out = " ".join(sentences)
+            self.stats["loops"] += 1
+            log.warning("live translation degenerated (%s) on %r — stream cut",
+                        d, text[:60])
+            if self.on_status:
+                self.on_status("repetition loop cut short")
         if out.lower().lstrip("[(").startswith("no translation"):
             out = ""
         with self._lock:
             self._failures = 0
         if not out:
             return
-        if not sentences:
+        if not sentences and not degenerated:
             # chat backend without streaming (tests, plain-JSON servers):
             # synthesize the sentence lane from the finished text
             sp = SentenceSplitter()
-            for s in sp.feed(out):
-                emit(s)
-            tail = sp.flush()
-            if tail:
-                emit(tail)
+            try:
+                for s in sp.feed(out):
+                    emit(s)
+                tail = sp.flush()
+                if tail:
+                    emit(tail)
+            except _Degenerated as d:
+                degenerated = str(d)
+                out = " ".join(sentences)
+                self.stats["loops"] += 1
         if self.context and self.context[-1][0] == text:
             self.context.pop()
-        self.context.append((text, out))
+        if not degenerated:
+            # never teach the rolling memory what a loop looks like
+            self.context.append((text, out))
         self.stats["translated"] += 1
         lat = time.time() - t0
         self._lat.append(lat)

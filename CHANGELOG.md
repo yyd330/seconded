@@ -27,6 +27,8 @@ versions follow [SemVer](https://semver.org/spec/v2.0.0.html).
   deep-dives promoted to top-level sections with clean anchor slugs (all
   in-page links verified). The hero was mirrored into the zh-CN/zh-TW/es
   READMEs.
+- All eight README screenshots re-captured from the current UI (2× scale,
+  localized per language; sessions in view are the bundled sample meetings).
 - **Docs audit (this pass):** every README claim re-verified against the
   code — the ASR default is now described correctly (MPS on Apple Silicon,
   not "on CPU"), the localized READMEs (zh-CN/zh-TW/es) caught up with the
@@ -63,6 +65,9 @@ versions follow [SemVer](https://semver.org/spec/v2.0.0.html).
   `GET /api/live` reports the detected `language`.
 
 ### Fixed
+- The background LLM-setup statuses (`local LLM setup — …`, `LLM ready — …`,
+  `LLM setup failed: …`) were the only status lines the UI showed untranslated;
+  they now ride the `STATUS_PATTERNS` table (zh / zh-TW / es).
 - Live translation latency & degenerate output: small models that slipped
   into hidden "thinking" mode or a repetition loop produced multi-second
   stalls, transcript blocks stuffed with repeated words, and stuttering

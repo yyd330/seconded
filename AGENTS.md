@@ -38,7 +38,7 @@ python cli.py doctor            # environment diagnostics
 | `asr_engine.py` | offline ASR abstraction: `qwen` (Qwen3-ASR+ForcedAligner) / `faster-whisper`; long-audio chunking ≤45 s with timestamp merge |
 | `live.py` | streaming lane: VAD micro-segments → hybrid two-speed ASR (sherpa zipformer partials + faster-whisper commit lane; falls back to whisper-live/sherpa), online speaker centroids; `ScriptedLiveBackend` for tests |
 | `diarize.py` | silero-VAD regions → ECAPA embeddings → agglomerative clustering, silhouette k selection |
-| `summarize.py` | prompt builders (8 templates × 3 lengths × N output languages incl. zh-TW), chunk + context-overflow retry, thinking-suppression payloads |
+| `summarize.py` | prompt builders (7 visible templates + 1 hidden legacy alias × 3 lengths × N output languages incl. zh-TW), chunk + context-overflow retry, thinking-suppression payloads |
 | `translate.py` `translator.py` | resident streaming translation (sentence-buffered), llama-server launcher (`--ctx-size` 16 K, `-ngl 99`) |
 | `llm_setup.py` | never-skip LLM slot: adopt a local OpenAI server, else install llama.cpp (GitHub release, sha256-verified) + tier GGUF and run a managed llama-server |
 | `tts.py` `voices.py` | Kokoro int8 dubbing (sherpa-onnx) / enrolled voice profiles, consent, monotonic sids, path-traversal-guarded slugs |
@@ -46,12 +46,17 @@ python cli.py doctor            # environment diagnostics
 | `report.py` | md/pdf/vtt renderers (CJK-safe) |
 | `static/` | no-build vanilla JS UI; all strings in `i18n.js` (en, zh, zh-TW, es) |
 
-## Key endpoints (all local; token via cookie/`?token=`/Bearer)
+## Key endpoints (all local; token via cookie/`?token=`/Bearer/header)
 
-`POST /start` `POST /audio` (webm stream) `POST /stop` `GET /events` (SSE)
-`GET/POST /api/state /api/settings /api/translate /api/tts /api/live
-/api/history /api/voices/* /api/templates /api/tiers` `POST /upload`
-`GET /meeting/<id>/<file>` `GET /rootca`
+`POST /start` `POST /ingest` (raw s16le 16 kHz PCM) `POST /end` `GET /events`
+(SSE) `POST /cancel /reset /regenerate /login /upload`
+`GET /api/state /api/live /api/tiers /api/templates /api/history /api/tts
+/api/translate /api/voices[/<name>] (POST+DELETE)`
+`POST /api/settings /api/translate /api/tts /api/voices /api/voices/harvest
+/api/translate/text /api/session/name`
+`GET /download/<kind> /history/<dir>/view /history/<dir>/download/<kind>`
+`POST /history/<dir>/rename|regenerate|rediarize` `DELETE /history/<dir>`
+`GET /rootca`
 
 ## Storage
 
@@ -65,11 +70,15 @@ python cli.py doctor            # environment diagnostics
 ## Env / flags
 
 `server.py --help` lists flags; each has an env alias
-(`ASR_BACKEND, ASR_MODEL, ASR_DEVICE, SUMMARY_API_URL, SUMMARY_MODEL,
-SUMMARIZE_MAX_CHARS, SECONDED_TIER, SECONDED_LIVE_BACKEND, LIVE_ASR_MODEL,
-LIVE_COMMIT_MODEL, LIVE_ASR_LANGUAGE, SECONDED_TTS_BACKEND, SECONDED_LLM_URL,
-SECONDED_LLM_INSTALL, SECONDED_LLM_CTX, SECONDED_TOKEN, DIAR_BACKEND,
-MEETINGS_OUTPUT_DIR, …`). Precedence: flag > env > default.
+(`ASR_BACKEND, ASR_MODEL, ASR_ALIGNER, ASR_DEVICE, SUMMARY_API_URL,
+SUMMARY_MODEL, SUMMARY_TIMEOUT, SUMMARY_LOAD_WAIT, SUMMARY_RETRIES,
+SUMMARIZE_TIMEOUT, SUMMARIZE_MAX_CHARS, SUMMARIZE_MAX_TOKENS, SECONDED_TIER,
+SECONDED_LIVE_BACKEND, LIVE_ASR_MODEL, LIVE_COMMIT_MODEL, LIVE_ASR_LANGUAGE,
+SECONDED_TTS_BACKEND, SECONDED_TTS_URL, SECONDED_TTS_VOICE, SECONDED_LLM_URL,
+SECONDED_LLM_INSTALL, SECONDED_LLM_CTX, SECONDED_TOKEN, SECONDED_CACHE_DIR,
+TRANSLATE_TIMEOUT, TRANSLATE_MAX_TOKENS, TRANSLATE_MAX_CONCURRENCY,
+DIAR_BACKEND, MEETINGS_OUTPUT_DIR, …`; legacy `LM_STUDIO_*` aliases still
+read). Precedence: flag > env > default.
 
 ## Test entry points
 

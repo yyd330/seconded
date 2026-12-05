@@ -1,36 +1,97 @@
 **English** · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · [Español](README.es.md)
 
-# Seconded — every decision, seconded. Local meeting transcription & summarization
+<div align="center">
+
+# Seconded
+
+**Every decision, seconded.**
+A fully-local, web-based meeting assistant: live subtitles, a diarized transcript,
+and an AI summary — with no cloud anywhere in the pipeline.
 
 [![Tests](https://github.com/yyd330/seconded/actions/workflows/tests.yml/badge.svg)](https://github.com/yyd330/seconded/actions/workflows/tests.yml)
 [![Release](https://img.shields.io/github/v/release/yyd330/seconded)](https://github.com/yyd330/seconded/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 ![Python](https://img.shields.io/badge/python-3.10%20%E2%80%93%203.13-blue)
-
-A fully-local, **web-based** meeting assistant: capture audio from any device in the
-browser (or upload a recording), get live subtitles on a web page, then receive a
-**diarized transcript + AI summary** in the language of the meeting. No cloud services —
-ASR runs locally on CPU and summarization uses your own local LLM (any OpenAI-compatible API).
-
-```bash
-git clone https://github.com/yyd330/seconded && cd seconded && ./seconded
-```
-Windows: `git clone https://github.com/yyd330/seconded; cd seconded; .\seconded.ps1`
-— then `seconded launch` starts it anytime (guided setup runs on first launch;
-needs Python 3.10–3.13 — see [Quick start](#quick-start)).
+![Platform](https://img.shields.io/badge/platform-macOS%20·%20Linux%20·%20Windows-lightgrey)
 
 ![Seconded — record live or upload a recording](docs/screenshot-main.png)
 
-Pick a summary template per meeting type; summaries render with decisions, owners and
-checkbox action items — and regenerate with another template anytime, no re-transcription:
+</div>
 
-![Rendered summary with decisions and action items](docs/screenshot-summary.png)
+Capture audio from any device in the browser (or upload a recording), watch
+**live subtitles** on a web page, then get a **diarized transcript + AI summary**
+in the language of the meeting. ASR runs on your machine (CPU, or the Apple
+Silicon GPU when present) and summarization uses your own local LLM — any
+OpenAI-compatible API, or one Seconded brings up for you.
+
+| | |
+|:--|:--|
+| 🎙 **Live subtitles** | real transcription, not a preview — streaming partials + a Whisper commit lane |
+| 🌐 **Live translation + dubbed voice** | 19 targets, translated and voiced per-device on the same local LLM |
+| 👥 **Diarization** | silero VAD + ECAPA-TDNN embeddings, speaker count estimated automatically |
+| 🧾 **7 summary templates** | decisions, owners and action items; re-summarize with another template anytime |
+| 🔒 **Local by construction** | no cloud calls; audio, transcripts and summaries never leave the machine |
+| 🖥 **Runs anywhere** | macOS / Linux / Windows server; any browser is a client — no per-device install |
+
+<div align="center">
+<img src="docs/screenshot-summary.png" alt="Rendered summary with decisions and action items" width="720">
+</div>
+
+## Quick start
+
+```bash
+git clone https://github.com/yyd330/seconded && cd seconded
+./seconded            # macOS / Linux  — first run: guided setup, then it starts
+```
+```powershell
+.\seconded.ps1        # Windows  — same thing (ExecutionPolicy Bypass -File .\seconded.ps1)
+```
+
+Requires **Python 3.10–3.13** (3.12 recommended) and `ffmpeg` on PATH for
+video/audio upload. The first run creates `.venv`, installs dependencies, then a
+short wizard picks a model tier for your hardware, **finds your local LLM**
+(LM Studio / Ollama / llama-server — and if there is none, offers to bring its
+own), optionally enables HTTPS + an access token, and starts the server:
+
+```
+  This computer : http://localhost:8765
+  Other devices : https://192.168.1.88:8766/   ← open this on a phone/laptop
+```
+
+After that, `./seconded launch -d` starts it in the background anytime
+(`seconded status` / `stop` / `--reconfigure`; `seconded doctor` answers "why
+won't it start?" in one table). Prefer it by hand? `./setup.sh`, then
+`python server.py --file samples/sample_meeting_mixed.wav` runs the whole
+pipeline on the bundled sample. Every wizard setting is just a flag/env — see
+[Server flags](#server-flags-serverpy).
+
+> [!TIP]
+> Want a global `seconded` command? `pipx install -e .` (or `pip install -e .`).
+
+---
+
+**Contents:** [How it works](#how-it-works) · [Platform & browsers](#platform--browser-support) · [Live workflow](#live-meeting-workflow) · [Model tiers](#model-tiers) · [Streaming live transcript](#streaming-live-transcript) · [Translation & dubbing](#translated-text--dubbed-voice) · [Voice profiles](#voice-profiles--consent) · [Server flags](#server-flags-serverpy) · [Performance](#performance) · [Security](#security) · [Files](#files)
 
 ## How it works
+
+```mermaid
+flowchart LR
+    MIC["🎙 Browser mic (or upload)"] --> ASR["ASR<br/>Qwen3-ASR / faster-whisper"]
+    ASR --> LIVE["Live subtitles<br/>SSE · partials + commits"]
+    ASR --> DIAR["Diarization<br/>silero + ECAPA-TDNN"]
+    DIAR --> SUM["AI summary<br/>any OpenAI-compatible LLM"]
+    LIVE --> TR["Live translation<br/>+ dubbed voice"]
+    SUM --> OUT["Downloads<br/>md · pdf · vtt · wav"]
+```
+
+Everything below the arrows runs on your machine — the browser is the only
+client, and your own LLM the only inference backend.
+
 - **Capture:** browser mic (`getUserMedia`) over HTTPS; optionally *mic + system audio*
   mixed in-browser via screen share (Chrome 141+). Or upload any audio/video file.
-- **ASR (pluggable):** default **Qwen3-ASR 1.7B** on CPU (~5 GB RAM, multilingual,
-  word timestamps via ForcedAligner) — never fights your GPU. Alternative backend:
+- **ASR (pluggable):** default **Qwen3-ASR 1.7B**, on the Apple Silicon GPU (MPS)
+  when available, else CPU (~5 GB RAM; multilingual, word timestamps via
+  ForcedAligner) — never fights a discrete GPU. Alternative backend:
   **faster-whisper** (any Whisper/CT2 model: `large-v3`, `distil-*`, quantized repos).
   Transcription runs **incrementally during the meeting** and live subtitles are
   real transcription (the streaming lane commits each utterance with a Whisper
@@ -42,7 +103,7 @@ checkbox action items — and regenerate with another template anytime, no re-tr
   (non-fatal; falls back to a single speaker).
 - **Summary (pluggable):** any **OpenAI-compatible local API** (LM Studio, llama.cpp,
   vLLM, Strata, Ollama's `/v1`, ...). Written in the dominant spoken language
-  (20+ languages; see *Languages* below).
+  (20+ languages; see [Languages](#languages)).
 - **Live translation (optional):** press **🌐 Start translating** during a live
   session and each finished transcript block is translated to the language *you*
   pick (19 targets; spoken language auto-detected or set manually) on the same
@@ -73,80 +134,29 @@ Notes:
   and Firefox cannot, on any platform.
 
 ## Files
-- `cli.py` — the `seconded` command: guided first-run setup, config profiles
-  (`~/.config/seconded/profiles/`), launch/stop/status, `doctor` (stdlib-only so
-  it can diagnose a broken install)
-- `server.py` — Flask server: SSE live subtitles, stream ingest, file upload (ffmpeg audio
-  extraction), final pipeline, per-session downloads (md/pdf/vtt/wav)
-- `asr_engine.py` — pluggable ASR backends: `qwen` (Qwen3-ASR + ForcedAligner) and
-  `faster-whisper` (any Whisper/CT2 model), same API, selected by env var or flag
-- `diarize.py` — speaker diarization (ECAPA-TDNN embeddings + sklearn clustering;
-  `--diar-backend resemblyzer` for a lighter English-centric fallback) + the
-  single-utterance embedders the live tracker shares
-- `live.py` — streaming live pipeline (issue #2): energy-VAD micro-segmentation,
-  two-speed live lane (hybrid = streaming partials + whisper commit lane), online
-  speaker centroids, utterance log
-- `summarize.py` — summarizer for any OpenAI-compatible backend: 8 templates,
-  language detection & output-language rules
-- `report.py` — Markdown/PDF rendering of transcript + summary (CJK-safe fonts)
-- `tiers.py` — model bundle registry + hardware auto-detection for the tiered
-  real-time pipeline ([issue #1](https://github.com/yyd330/seconded/issues/1));
-  also generates `NOTICES.md` (model licenses)
-- `translator.py` — resident streaming translator (issue #3): rolling context,
-  streaming decode, sentence splitting; optional `llama-server` bring-up for a
-  GGUF in the LLM slot
-- `llm_setup.py` — never-skip LLM slot: adopts a running local server, else
-  installs the llama.cpp runtime (GitHub release, sha256-verified) + the tier's
-  GGUF and launches a resident `llama-server` (`--llm-install`, `SECONDED_LLM_INSTALL`)
-- `tts.py` — server-side TTS backends (issue #3): sherpa-onnx offline voices,
-  any OpenAI-compatible `/v1/audio/speech` endpoint, deterministic test tones
-- `voices.py` — pre-enrolled voice profiles + consent records (issue #4):
-  enrollment clips, speaker-embedding matching, dubbing voice selection
-- `static/index.html` — the web UI (dark theme): live subtitles, capture controls, uploads,
-  session history, downloads
-- `static/i18n.js` — UI translations (English / 简体中文 / 繁體中文 / Español)
-- `tests/` — unit tests (no models needed): `test_summarize.py`, `test_auth.py`,
-  `test_session.py`, `test_live.py`, `test_translator.py`, `test_voices.py`,
-  `test_tiers.py`, `test_asr_join.py`, `test_translate.py`, `test_report.py`,
-  `test_cli.py`;
-  `test_smoke.py` hits a running server
 
-## Quick start
+Core pipeline, in rough call order:
 
-Requires **Python 3.10–3.13** (3.12 recommended) and `ffmpeg` on PATH for
-video/audio upload (`.mkv`, `.mov`, `.mp3`, ...). Models download on first run.
+| Module | Responsibility |
+|---|---|
+| `server.py` | Flask server: SSE live subtitles, stream ingest, ffmpeg upload, final pass, translation + dubbing orchestration, per-session downloads (md/pdf/vtt/wav) |
+| `asr_engine.py` | pluggable ASR: `qwen` (Qwen3-ASR + ForcedAligner) or `faster-whisper`; long-audio chunking with timestamp merge |
+| `live.py` | streaming live lane ([issue #2](https://github.com/yyd330/seconded/issues/2)): energy-VAD, two-speed partials + commit, online speaker centroids, utterance log |
+| `diarize.py` | diarization (ECAPA-TDNN + sklearn clustering; `resemblyzer` fallback) + the per-utterance embedder the live tracker shares |
+| `summarize.py` | summary for any OpenAI-compatible backend: 7 templates (+1 hidden alias), language detection & output rules |
+| `translate.py` `translator.py` | resident streaming translation ([issue #3](https://github.com/yyd330/seconded/issues/3)) + `llama-server` bring-up for a GGUF |
+| `tts.py` `voices.py` | server-side dubbing (Kokoro/sherpa/http) + enrolled voice profiles with consent records ([issue #4](https://github.com/yyd330/seconded/issues/4)) |
+| `report.py` | Markdown / PDF / VTT rendering (CJK-safe fonts) |
 
-```bash
-./seconded            # macOS/Linux — first run: guided setup, then it starts
-```
-```powershell
-.\seconded.ps1        # Windows — same (powershell -ExecutionPolicy Bypass -File .\seconded.ps1)
-```
+Supporting modules:
 
-The first run creates `.venv`, installs dependencies, then a short wizard
-checks your hardware (picks a model tier), sets ports, **finds your local LLM**
-(LM Studio / Ollama / llama-server — and if there is none to find, offers to
-bring its own: llama.cpp + a model sized for your hardware, installed on
-first launch), optionally enables HTTPS for phone mic
-capture and an access token — then starts the server and prints the URLs:
-
-```
-  This computer : http://localhost:8765
-  Other devices : https://192.168.1.88:8766/   ← open this on a phone/laptop
-```
-
-Next time `./seconded launch` just starts it again (`-d` for background;
-`seconded status` / `seconded stop` to manage; `--reconfigure` to redo setup).
-`seconded doctor` answers "why won't it start?" in one table.
-Want a global `seconded` command? `pipx install -e .` (or `pip install -e .`).
-
-Prefer doing it by hand? `./setup.sh` then
-`python server.py --file samples/sample_meeting_mixed.wav` runs the whole
-pipeline on the bundled sample meeting (transcript → diarization → summary
-into `~/.local/share/seconded/meetings/<timestamp>/`), and
-`python server.py --https-port 8766` is plain live mode.
-All wizard settings are just `server.py` flags/env — see *Options* below.
-(PDF export is the one feature not supported on Windows; everything else works.)
+| Module | Responsibility |
+|---|---|
+| `cli.py` | the `seconded` command — guided setup, profiles, launch/stop/status, `doctor` (stdlib-only, so it can diagnose a broken install) |
+| `tiers.py` | model bundles per hardware tier + hardware auto-detection ([issue #1](https://github.com/yyd330/seconded/issues/1)); generates `NOTICES.md` |
+| `llm_setup.py` | never-skip LLM slot: adopt a local server, else install llama.cpp (sha256-verified) + the tier GGUF and run a resident `llama-server` |
+| `static/` | no-build vanilla-JS web UI (dark theme); strings in `i18n.js` (en / zh / zh-TW / es) |
+| `tests/` | unit tests, no models needed (11 files); `test_smoke.py` hits a running server |
 
 ## Always-on service (optional)
 
@@ -253,26 +263,24 @@ The web UI keeps a sidebar of sessions — current live work on top, everything 
   times (transcription / speaker separation / summary) and which models were used.
 
 ## Summary templates
-The **Summary settings** card picks the structure of the summary — one per meeting type:
-- **Action-focused** (default) — decisions, action items with owners, blockers.
-- **Executive brief** — TL;DR for leadership: outcome, results, risks, decisions needed.
-- **Detailed minutes** — full record: topics, decisions with rationale, parking lot.
-- **Discussion group** — book club / study group / round table: material, key points,
-  questions raised & where they landed, contributions, takeaways, follow-ups.
-- **Lecture / webinar / talk** — mostly one speaker: outline of key points, examples,
-  Q&A, resources mentioned.
-- **Interview** — candidate / guest / user research: topics & answers in the subject's
-  own terms, notable quotes, observations, follow-ups.
-- **Retrospective / review** — what went well, what didn't, root causes, improvement
-  action items mapped to the problems they fix.
 
-Pick a summary length (short, medium or long), and a **summary language**
-(Auto-detect by default — the meeting's own language; or force English, 中文,
-日本語 …). Each session remembers which template, length and language produced
-its summary.
+The **Summary settings** card picks the summary structure — one per meeting type:
 
-Click **↻ Regenerate summary** on any finished session (current or in History) to re-run with
-a different template — no re-transcription.
+| Template | Structure |
+|---|---|
+| **Action-focused** *(default)* | decisions, action items with owners, blockers |
+| **Executive brief** | TL;DR for leadership: outcome, results, risks, decisions needed |
+| **Detailed minutes** | full record: topics, decisions with rationale, parking lot |
+| **Discussion group** | book club / study group / round table: material, key points, questions & where they landed, contributions, takeaways, follow-ups |
+| **Lecture / webinar / talk** | mostly one speaker: outline of key points, examples, Q&A, resources mentioned |
+| **Interview** | candidate / guest / user research: topics & answers in the subject's own terms, notable quotes, observations, follow-ups |
+| **Retrospective / review** | what went well, what didn't, root causes, improvement actions mapped to the problems they fix |
+
+Pick a summary length (short, medium, long) and a **summary language** (auto-detect —
+the meeting's own language — or force English, 中文, 日本語 …). Each session remembers
+which template, length and language produced its summary. Click **↻ Regenerate summary**
+on any finished session (current or in History) to re-run with another template — no
+re-transcription.
 
 ## Server flags (`server.py`)
 | Flag | Behavior | When to use |
@@ -289,31 +297,35 @@ a different template — no re-transcription.
 | `--asr-device cpu\|cuda\|mps` | ASR execution device | default: `auto` — Apple Silicon GPU (MPS) when available, else CPU |
 | `--summary-url URL` | OpenAI-compatible chat-completions URL | e.g. `http://localhost:1234/v1/chat/completions` |
 | `--summary-model NAME` | model name the summary backend expects | any loaded model |
-| `--tier off\|auto\|minimum\|balanced\|best` | apply a model bundle tier (see *Model tiers*) | default: `off` (per-flag models) |
-| `--live-backend off\|auto\|hybrid\|sherpa\|whisper-live\|fake\|qwen\|faster-whisper` | live transcript lane (see *Streaming live transcript*) | default: `auto` = best lane this machine can run (`hybrid` → `whisper-live` → `sherpa`) |
+| `--tier off\|auto\|minimum\|balanced\|best` | apply a model bundle tier (see [Model tiers](#model-tiers)) | default: `off` (per-flag models) |
+| `--live-backend off\|auto\|hybrid\|sherpa\|whisper-live\|fake\|qwen\|faster-whisper` | live transcript lane (see [Streaming live transcript](#streaming-live-transcript)) | default: `auto` = best lane this machine can run (`hybrid` → `whisper-live` → `sherpa`) |
 | `--live-model DIR\|REPO` | streaming (partial) model for the live lane | default: streaming zipformer zh-en |
 | `--live-commit-model ID` | faster-whisper model producing the **committed** live text — what translation/dubbing build on | default: `Systran/faster-whisper-small`; tiers scale it (base / small / large-v3-turbo) |
-| `--tts-backend off\|auto\|sherpa\|http\|fake` | server-side dubbed voice for translations (see *Dubbed voice*) | default: `auto` = Kokoro zh+en voice (one-time download on first use) |
+| `--tts-backend off\|auto\|sherpa\|http\|fake` | server-side dubbed voice for translations (see [Translated text + dubbed voice](#translated-text--dubbed-voice)) | default: `auto` = Kokoro zh+en voice (one-time download on first use) |
 | `--tts-model DIR` / `--tts-url URL` | sherpa TTS model dir / OpenAI-compatible speech endpoint | per chosen backend |
 | `--llm-url URL` + `--llm-model NAME` | translation slot on its own OpenAI-compatible server | defaults to the summary backend |
 | `--llm-launch GGUF [--llm-port N]` | start a resident llama-server for the translation slot | needs the `llama-server` binary |
-| `--llm-install auto\|off` | never-skip LLM slot: with nothing configured **and** nothing found on the local ports, adopt a local server, else auto-install llama.cpp + the tier's GGUF and run it (see *Model tiers*) | default: `auto`; `off` = require your own endpoint |
-| `--auth-token TOKEN` | require this token on every request (see *Security*) | unset = no auth (default) |
+| `--llm-install auto\|off` | never-skip LLM slot: with nothing configured **and** nothing found on the local ports, adopt a local server, else auto-install llama.cpp + the tier's GGUF and run it (see [Model tiers](#model-tiers)) | default: `auto`; `off` = require your own endpoint |
+| `--auth-token TOKEN` | require this token on every request (see [Security](#security)) | unset = no auth (default) |
 | `--diar-backend ecapa\|resemblyzer` | speaker-embedding backend | default: `ecapa` (multilingual; resemblyzer needs a manual git install) |
 
 Equivalent env vars (same defaults): `ASR_BACKEND`, `ASR_MODEL`, `ASR_ALIGNER`,
 `ASR_DEVICE`, `SUMMARY_API_URL`, `SUMMARY_MODEL`, `SUMMARY_TIMEOUT`,
+`SUMMARY_LOAD_WAIT`, `SUMMARY_RETRIES`, `SUMMARIZE_TIMEOUT`,
 `SUMMARIZE_MAX_TOKENS`, `SUMMARIZE_MAX_CHARS`, `SECONDED_TOKEN`, `SECONDED_TIER`,
 `SECONDED_LIVE_BACKEND`, `LIVE_ASR_MODEL`, `LIVE_COMMIT_MODEL`,
 `LIVE_ASR_LANGUAGE`, `SECONDED_TTS_BACKEND`,
-`SECONDED_TTS_MODEL`, `SECONDED_TTS_URL`, `SECONDED_LLM_URL`, `SECONDED_LLM_MODEL`,
-`LLM_MODEL_PATH`, `LLM_PORT`, `SECONDED_LLM_INSTALL`, `SECONDED_VOICES_DIR`,
-`SECONDED_VOICE_MATCH`, `DIAR_BACKEND`, `MEETINGS_OUTPUT_DIR`, `SECONDED_LLM_CTX`.
-(`LM_STUDIO_URL` / `LM_STUDIO_MODEL` / `LM_STUDIO_TIMEOUT` still work as legacy aliases.)
+`SECONDED_TTS_MODEL`, `SECONDED_TTS_URL`, `SECONDED_TTS_VOICE`, `SECONDED_LLM_URL`,
+`SECONDED_LLM_MODEL`, `LLM_MODEL_PATH`, `LLM_PORT`, `SECONDED_LLM_INSTALL`,
+`TRANSLATE_TIMEOUT`, `TRANSLATE_MAX_TOKENS`, `TRANSLATE_MAX_CONCURRENCY`,
+`SECONDED_VOICES_DIR`, `SECONDED_VOICE_MATCH`, `DIAR_BACKEND`,
+`MEETINGS_OUTPUT_DIR`, `SECONDED_LLM_CTX`, `SECONDED_CACHE_DIR`.
+(`LM_STUDIO_URL` / `LM_STUDIO_MODEL` / `LM_STUDIO_TIMEOUT` / `LM_STUDIO_BIN` still
+work as legacy aliases.)
 
 ### Choosing models — examples
 ```bash
-# Default: Qwen3-ASR 1.7B (CPU) + local LLM on port 8080
+# Default: Qwen3-ASR 1.7B (device auto: Apple Silicon GPU / CPU) + local LLM on port 8080
 python server.py
 
 # Whisper large-v3 via faster-whisper, summary from LM Studio's 14B
@@ -336,9 +348,15 @@ to disable) and keeps a resident `llama-server` for the whole run — the
 summarizer and live translation never silently sit out. Reasoning models are
 handled: `reasoning_content` is used when `content` comes back empty.
 
-### Model tiers (in progress — design: [issue #1](https://github.com/yyd330/seconded/issues/1))
+## Feature deep-dives
 
-Three hardware-scaled model bundles — ⚡ Minimum (~4 GB), ⚖️ Balanced (~7 GB,
+_How the pipeline above behaves during a live meeting. Every stage is independently
+switchable — see [Server flags](#server-flags-serverpy) for the knobs._
+
+## Model tiers
+
+Design: [issue #1](https://github.com/yyd330/seconded/issues/1). Three hardware-scaled
+model bundles — ⚡ Minimum (~4 GB), ⚖️ Balanced (~7 GB,
 recommended), 👑 Best (16 GB+/GPU) — are registered in `tiers.py`, together with
 their license bookkeeping (`NOTICES.md`, regenerate with `python tiers.py`).
 Startup probes RAM/GPU/cores and logs the suggested tier; `GET /api/tiers`
@@ -361,7 +379,7 @@ disable). An explicit `--asr-model` / `ASR_MODEL` or `--live-backend` always
 wins; the voice slot is wired through `--tts-backend` (see *Dubbed voice*) —
 its bundled *alternatives* stay *(pending)* until the installer ships them.
 
-### Realtime mode — on by default
+## Realtime mode (on by default)
 
 With the two optional packages installed, a live meeting runs **fully
 real-time end to end** — no flags needed:
@@ -387,9 +405,10 @@ only without both packages does the classic ~45 s block lane remain — without
 a dubbing voice browsers fall back to `speechSynthesis`. All tiers run the
 same live lane and differ in commit-model size — see *Model tiers*.
 
-### Streaming live transcript (`live.py` — [issue #2](https://github.com/yyd330/seconded/issues/2))
+## Streaming live transcript
 
-The live lane is **two-speed**, because a fast partial and an accurate
+Design: [issue #2](https://github.com/yyd330/seconded/issues/2). The live lane is
+**two-speed**, because a fast partial and an accurate
 committed sentence are different jobs:
 
 * an event-driven VAD commits each utterance ~0.5 s after the speaker stops;
@@ -434,10 +453,10 @@ latency **≈0.9 s** after end-of-speech (Balanced tier, `avg_latency` on
 `/api/live`). The final `live_transcript:` line and all downloads are
 unaffected. Unit tests cover the pipeline with scripted backends.
 
-### Translated text + dubbed voice (issue #3)
+## Translated text + dubbed voice
 
 With the streaming pipeline on, **live translation switches to per-utterance
-streaming** (no flag needed — start translating in the UI): a resident LLM
+streaming** (issue #3; no flag needed — start translating in the UI): a resident LLM
 request per sentence (micro-utterances are coalesced into sentence units
 first, so the interpreter never works on dangling fragments) carries the last
 few source→target pairs as context (consistent names/terms), decodes with SSE
@@ -471,8 +490,9 @@ State of the tiers' latency budget (measured per machine): utterance commit
 Balanced-class hardware; `/api/live` and `GET /api/translate` (`streaming`)
 report the running numbers.
 
-### Voice profiles + consent (`voices.py` — [issue #4](https://github.com/yyd330/seconded/issues/4))
+## Voice profiles + consent
 
+Design: [issue #4](https://github.com/yyd330/seconded/issues/4).
 **Hard rule: dubbing never clones a voice on the fly.** A session speaker's
 dubbed sentences only ever use a *pre-enrolled* voice profile — the enrollment
 recording (or an explicitly confirmed harvest from the person's own past
@@ -497,7 +517,10 @@ toggled off without deleting the profile. Profiles live under
 never synced. Matching needs a speaker embedder on the server
 (`speechbrain` or `resemblyzer`, same as post-meeting diarization).
 
-## Performance (measured on default models, CPU ASR)
+## Performance
+
+Measured on the default models; ASR device is `auto` (Apple Silicon GPU where present, else CPU).
+
 | Step | Speed |
 |---|---|
 | Transcription (Qwen3-ASR 1.7B + aligner) | ~1.1× realtime on a 12-core CPU, **~5–6× faster than realtime on the Apple Silicon GPU (MPS, default there)** — and it runs **during** the meeting in 45 s blocks, so the post-meeting wait is only the unprocessed tail |
@@ -511,14 +534,14 @@ Qwen3-ASR silently degrades past ~70 s in one call, so the qwen backend always s
 longer input at low-energy boundaries and merges word timestamps back to global time.
 faster-whisper handles long audio natively (VAD-filtered, no splitting).
 
-## Notes / known limits
+## Notes & known limits
 - Live subtitles are real transcription, never a mock preview: on the block
   lane each block is transcribed once and reused by the final pass; on the
   streaming lane they are committed by the live commit model (a real Whisper —
   tier-scaled) and later replaced by the accurate post-meeting pass.
 - Diarization quality depends on audio separation; overlapping speech can mislabel.
   Single-speaker meetings are trivially correct.
-- The summarizer talks to the backend at `SUMMARY_API_URL` (see *Choosing models* above);
+- The summarizer talks to the backend at `SUMMARY_API_URL` (see [Choosing models](#choosing-models--examples));
   with nothing configured it is auto-brought-up (local server adopted, else llama.cpp +
   tier GGUF installed once) unless `--llm-install off`.
 - Models are cached in `~/.cache/huggingface/` after first download; auto-installed
@@ -530,10 +553,12 @@ faster-whisper handles long audio natively (VAD-filtered, no splitting).
 - PDF export needs WeasyPrint's system libraries (Pango/Cairo); it's the one feature
   not supported out of the box on Windows. Markdown/VTT/txt downloads always work.
 
-## Security — read before exposing it
-Seconded runs **without authentication by default** — on your own trusted LAN that's
-the point: open the page and record. If others can reach your network, enable a shared
-access token:
+## Security
+
+> [!IMPORTANT]
+> Seconded runs **without authentication by default** — on your own trusted LAN
+> that's the point: open the page and record. If others can reach your network,
+> enable a shared access token before exposing it.
 
 ```bash
 python server.py --auth-token "$(openssl rand -hex 16)"   # or: export SECONDED_TOKEN=***
@@ -544,9 +569,10 @@ persists 30 days); scripts can pass `X-Seconded-Token: ***`, `Authorization: Bea
 or `?token=*** (for SSE). Wrong tokens get 401; comparisons are constant-time.
 For systemd, add `Environment=SECONDED_TOKEN=...` to the service unit.
 
-Note the server binds `0.0.0.0` (needed for other devices on your LAN). Even with a
-token, prefer tunneling (WireGuard, Tailscale) over port-forwarding to the internet.
-The self-signed root CA is generated per-install and never leaves your machine.
+> [!WARNING]
+> The server binds `0.0.0.0` (needed for other devices on your LAN). Even with a
+> token, prefer tunneling (WireGuard, Tailscale) over port-forwarding to the internet.
+> The self-signed root CA is generated per-install and never leaves your machine.
 
 ## Help & docs
 

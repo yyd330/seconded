@@ -1,24 +1,50 @@
 [English](README.md) · **简体中文** · [繁體中文](README.zh-TW.md) · [Español](README.es.md)
 
-> 提示：翻译可能滞后于英文版，最新安装与参数说明以 [English](README.md) 为准。
 
-# Seconded — 每个决定，都有人附议。本地会议转写与摘要
+<div align="center">
+
+# Seconded
+
+**每个决定，都有人附议。**
+完全本地化的网页版会议助手：实时字幕、按说话人区分的转写文本和 AI 摘要 — 全流程没有任何云端调用。
 
 [![Tests](https://github.com/yyd330/seconded/actions/workflows/tests.yml/badge.svg)](https://github.com/yyd330/seconded/actions/workflows/tests.yml)
 [![Release](https://img.shields.io/github/v/release/yyd330/seconded)](https://github.com/yyd330/seconded/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+![Python](https://img.shields.io/badge/python-3.10%20%E2%80%93%203.13-blue)
+![Platform](https://img.shields.io/badge/platform-macOS%20·%20Linux%20·%20Windows-lightgrey)
 
-完全本地化的**网页版**会议助手：在浏览器中从任意设备采集音频（或上传录音），在网页上获得实时字幕，然后收到**按说话人区分的转写文本 + AI 摘要**，语言与会议语言一致。不依赖任何云服务 — 语音识别在本地 CPU 上运行，摘要由你自己的本地大模型生成（任何 OpenAI 兼容 API）。
+<sub>翻译可能滞后于英文版；安装与参数说明以 [English](README.md) 为准。</sub>
 
 ![Seconded — 实时录音或上传录音](docs/screenshot-main-zh-CN.png)
 
-按会议类型选择摘要模板；摘要会呈现决议、负责人和带复选框的行动项 — 随时可用其他模板重新生成，无需重新转写：
+</div>
 
-![渲染后的摘要，包含决议与行动项](docs/screenshot-summary-zh-CN.png)
+在浏览器中从任意设备采集音频（或上传录音），在网页上观看**实时字幕**，然后收到
+**按说话人区分的转写文本 + AI 摘要**，语言与会议语言一致。语音识别在你的机器上运行
+（CPU，有 Apple Silicon GPU 时自动启用），摘要由你自己的本地大模型生成 — 任何
+OpenAI 兼容 API，也可由 Seconded 自动为你拉起一个。
+
+| | |
+|:--|:--|
+| 🎙 **实时字幕** | 真实转写而非预览 — 流式部分结果 + Whisper 定稿通道 |
+| 🌐 **实时翻译 + 配音** | 19 种目标语言，在同一个本地大模型上逐句翻译并合成语音 |
+| 👥 **说话人分离** | silero VAD + ECAPA-TDNN 声纹嵌入，自动估计说话人数量 |
+| 🧾 **7 种摘要模板** | 决议、负责人与行动项；随时换模板重新生成，无需重新转写 |
+| 🔒 **生而本地** | 零云端调用；音频、转写与摘要永不离开本机 |
+| 🖥 **随处运行** | macOS / Linux / Windows 服务器；任何浏览器都是客户端 — 无需逐设备安装 |
+
+<div align="center">
+<img src="docs/screenshot-summary-zh-CN.png" alt="渲染后的摘要，包含决议与行动项" width="720">
+</div>
+
+---
+
+**目录：** [工作原理](#工作原理) · [快速开始](#快速开始) · [平台与浏览器](#平台与浏览器支持) · [实时会议流程](#实时会议流程) · [服务器参数](#服务器参数serverpy) · [性能](#性能) · [安全](#安全) · [文件说明](#文件说明)
 
 ## 工作原理
 - **采集：** 通过 HTTPS 使用浏览器麦克风（`getUserMedia`）；还可通过屏幕共享在浏览器内混合*麦克风 + 系统音频*（Chrome 141+）。或上传任意音频/视频文件。
-- **语音识别（可插拔）：** 默认 **Qwen3-ASR 1.7B** 运行于 CPU（约 5 GB 内存，多语言，通过 ForcedAligner 提供单词级时间戳）— 不占用你的 GPU。备选后端：**faster-whisper**（任意 Whisper/CT2 模型：`large-v3`、`distil-*`、量化仓库）。转写在**会议进行中增量执行**，实时字幕就是真实转写（流式通道用 Whisper 提交模型逐句定稿；回退模式约 45 秒一块），因此长会结束后只需等待剩余尾部 + 说话人分离 + 摘要，而不必重转整场录音。
+- **语音识别（可插拔）：** 默认 **Qwen3-ASR 1.7B**，在 Apple Silicon GPU（MPS）可用时自动使用，否则运行于 CPU（约 5 GB 内存，多语言，通过 ForcedAligner 提供单词级时间戳）— 不占用独立显卡。备选后端：**faster-whisper**（任意 Whisper/CT2 模型：`large-v3`、`distil-*`、量化仓库）。转写在**会议进行中增量执行**，实时字幕就是真实转写（流式通道用 Whisper 提交模型逐句定稿；回退模式约 45 秒一块），因此长会结束后只需等待剩余尾部 + 说话人分离 + 摘要，而不必重转整场录音。
 - **说话人分离：** silero 语音活动检测 + SpeechBrain ECAPA-TDNN 多语言声纹嵌入 + 自动估计说话人数量的聚类（非致命；失败时回退为单一说话人）。
 - **摘要（可插拔）：** 任何 **OpenAI 兼容本地 API**（LM Studio、llama.cpp、vLLM、Strata、Ollama 的 `/v1` 等）。以会议的主导语言撰写（20+ 种语言；见下文*语言*）。
 - **实时翻译（可选）：** 在实况会议中点击 **🌐 开始翻译**，每个转写完成的语音块都会被翻译到*你*选择的语言（19 种目标语言；发言语言自动检测或手动指定），使用同一个本地大模型后端 — 不经过云端。每位参会者都在自己的设备上翻译；可选的**朗读**开关用浏览器离线语音合成把译文读出来。已结束的会议也可以在会话视图中整体翻译。
@@ -37,19 +63,26 @@
 - “系统音频”指采集你在 Zoom/Meet 等会议中*听到*的声音，让对话双方进入同一段录音。只有较新的 Chrome（141+）能在 Mac 上实现；Safari 和 Firefox 在任何平台都不行。
 
 ## 文件说明
-- `server.py` — Flask 服务器：SSE 实时字幕、音频流接收、文件上传（ffmpeg 提取音频）、最终处理管线、按会话下载（md/pdf/vtt/wav）
+- `cli.py` — `seconded` 命令：首次运行的引导设置、配置档（`~/.config/seconded/profiles/`）、launch/stop/status、`doctor`（仅用标准库，损坏的安装也能自检）
+- `server.py` — Flask 服务器：SSE 实时字幕、音频流接收、文件上传（ffmpeg 提取音频）、最终处理管线、实时翻译 + 配音编排、按会话下载（md/pdf/vtt/wav）
 - `asr_engine.py` — 可插拔 ASR 后端：`qwen`（Qwen3-ASR + ForcedAligner）和 `faster-whisper`（任意 Whisper/CT2 模型），API 相同，通过环境变量或命令行参数选择
-- `diarize.py` — 说话人分离（ECAPA-TDNN 嵌入 + sklearn 聚类；可用 `--diar-backend resemblyzer` 切换为更轻量的英语向后备方案）
-- `summarize.py` — 面向任意 OpenAI 兼容后端的摘要器：7 种模板、语言检测与输出语言规则
+- `diarize.py` — 说话人分离（ECAPA-TDNN 嵌入 + sklearn 聚类；可用 `--diar-backend resemblyzer` 切换为更轻量的英语向后备方案）+ 实时通道共用的单句声纹嵌入器
+- `live.py` — 流式实时管线（issue #2）：能量 VAD 微切分、双速实时通道（hybrid = 流式部分结果 + Whisper 提交定稿）、在线说话人质心、话语日志
+- `summarize.py` — 面向任意 OpenAI 兼容后端的摘要器：7 种用户模板（另有 1 个隐藏的旧版别名）、语言检测与输出语言规则
 - `report.py` — 转写 + 摘要的 Markdown/PDF 渲染（CJK 字体安全）
+- `tiers.py` — 按硬件档位组织的模型束注册表 + 硬件自动检测（[issue #1](https://github.com/yyd330/seconded/issues/1)）；同时生成 `NOTICES.md`（模型许可）
+- `translator.py` — 常驻流式翻译器（issue #3）：滚动上下文、流式解码、断句；可选为 LLM 槽位的 GGUF 拉起常驻 `llama-server`
+- `llm_setup.py` — LLM 槽位绝不缺席：优先接管已在运行的本地服务器，否则自动安装 llama.cpp（GitHub release，sha256 校验）+ 档位 GGUF 并运行常驻 `llama-server`（`--llm-install`、`SECONDED_LLM_INSTALL`）
+- `tts.py` — 服务端 TTS 后端（issue #3）：sherpa-onnx 离线音色、任意 OpenAI 兼容 `/v1/audio/speech` 端点、确定性测试音
+- `voices.py` — 预先录制的声音档案 + 知情同意记录（issue #4）：采样录音、声纹匹配、配音音色选择
 - `static/index.html` — 网页界面（深色主题）：实时字幕、采集控制、上传、会话历史、下载
 - `static/i18n.js` — 界面翻译（英语 / 简体中文 / 繁體中文 / Español）
-- `tests/` — 单元测试（无需模型）：`test_summarize.py`、`test_auth.py`；`test_smoke.py` 针对运行中的服务器
+- `tests/` — 单元测试（无需模型）：`test_summarize.py`、`test_auth.py`、`test_session.py`、`test_live.py`、`test_translator.py`、`test_voices.py`、`test_tiers.py`、`test_llm_setup.py`、`test_asr_join.py`、`test_translate.py`、`test_report.py`、`test_cli.py`；`test_smoke.py` 针对运行中的服务器
 
 ## 快速开始
 ```bash
 ./seconded                        # 首次运行：自动建 venv + 安装依赖，然后进入交互式引导设置
-                                  # （检测硬件、自动发现本地大模型、设置端口），随后启动服务
+                                  # （检测硬件、自动发现本地大模型——找不到时可代为安装 llama.cpp + 适配硬件的模型、设置端口），随后启动服务
 # Windows: .\seconded.ps1
 # 常用命令：seconded launch -d（后台运行）· status · stop · doctor（自检）· --reconfigure（重新设置）
 ```
@@ -76,6 +109,8 @@ journalctl --user -u seconded -f     # 日志
 systemctl --user restart seconded    # 修改代码后重启
 ```
 启用 linger（`loginctl enable-linger $USER`）可在开机时自动启动、崩溃后自动重启。
+
+**macOS（launchd）：** `com.seconded.server.plist` 是对应物 — 替换 `/PATH/TO/seconded` 后复制到 `~/Library/LaunchAgents/`，再 `launchctl bootstrap gui/$HOME ~/Library/LaunchAgents/com.seconded.server.plist`（登录即启动、崩溃自动重启）。`seconded stop` 会同时卸载该 agent 并停止服务。
 
 ## 实时会议流程
 在浏览器中打开 **https://\<服务器IP\>:8766/** — Mac、手机或笔记本均可。
@@ -138,7 +173,7 @@ systemctl --user restart seconded    # 修改代码后重启
 - **访谈** — 候选人 / 嘉宾 / 用户调研：按受访者自己的表述整理话题与回答、金句、观察、后续事项。
 - **回顾 / 复盘** — 哪些做得好、哪些不好、根本原因、与问题对应的改进行动项。
 
-可选择摘要长度（简短、中等、详尽）；每个会话都会记住其摘要由哪个模板和长度设置生成。
+可选择摘要长度（简短、中等、详尽）与**摘要语言**（默认自动检测 — 使用会议自身的语言；也可强制 English、中文、日本語…）；每个会话都会记住其摘要由哪个模板、长度与语言设置生成。
 
 对任何已完成的会话（当前会话或历史记录中）点击 **↻ 重新生成摘要**，即可换用其他模板重跑 — 无需重新转写。
 
@@ -149,20 +184,32 @@ systemctl --user restart seconded    # 修改代码后重启
 | `--no-incremental` | 会议中不做任何处理；结束后一次性转写全部 | 会议期间 CPU 紧张 |
 | `--no-live` | 无实时字幕、无增量转写；仅在结束时执行最终转写 | 会议期间节省全部 CPU |
 | `--file X.wav` | 对本地文件运行管线后退出 | 测试 |
+| `--port N` | HTTP 端口 | 默认：`8765` |
+| `--https-port N` | 同时在 N 端口提供 HTTPS（其他设备用麦克风必须走 HTTPS） | 例如 `8766`；日志会打印局域网 URL |
 | `--asr-backend qwen\|faster-whisper` | 选择 ASR 后端 | 默认：`qwen` |
 | `--asr-model ID` | 所选后端的 HF 仓库 id 或本地目录 | 例如 `deepdml/faster-whisper-large-v3-turbo-ct2` |
 | `--asr-aligner ID\|none` | qwen 后端：用于单词时间戳的强制对齐器 | `none` = 无单词时间戳 |
-| `--asr-device cpu\|cuda` | ASR 设备 | 默认：`cpu` |
+| `--asr-device cpu\|cuda\|mps` | ASR 执行设备 | 默认：`auto` — 有 Apple Silicon GPU（MPS）就用，否则 CPU |
 | `--summary-url URL` | OpenAI 兼容 chat-completions 地址 | 例如 `http://localhost:1234/v1/chat/completions` |
 | `--summary-model NAME` | 摘要后端期望的模型名 | 任意已加载模型 |
+| `--tier off\|auto\|minimum\|balanced\|best` | 应用硬件档位的模型束（见*模型档位*） | 默认：`off`（按参数逐个指定模型） |
+| `--live-backend off\|auto\|hybrid\|sherpa\|whisper-live\|fake\|qwen\|faster-whisper` | 实时字幕通道 | 默认：`auto` = 本机可运行的最佳通道（`hybrid` → `whisper-live` → `sherpa`） |
+| `--live-model DIR\|REPO` | 实时通道的流式（部分结果）模型 | 默认：流式 zipformer 中英双语 |
+| `--live-commit-model ID` | 产出**定稿**实时文本（翻译/配音所依赖）的 faster-whisper 模型 | 默认：`Systran/faster-whisper-small`；档位自动缩放（base / small / large-v3-turbo） |
+| `--tts-backend off\|auto\|sherpa\|http\|fake` | 译文的服务端配音 | 默认：`auto` = Kokoro 中英音色（首次使用一次性下载） |
+| `--tts-model DIR` / `--tts-url URL` | sherpa TTS 模型目录 / OpenAI 兼容语音端点 | 按所选后端 |
+| `--llm-url URL` + `--llm-model NAME` | 翻译槽位使用独立的 OpenAI 兼容服务器 | 默认与摘要后端相同 |
+| `--llm-launch GGUF [--llm-port N]` | 为翻译槽位启动常驻 llama-server | 需要 `llama-server` 二进制（PATH 或自动安装） |
+| `--llm-install auto\|off` | LLM 槽位绝不缺席：什么都没配置且本地端口无服务器时，先接管本地服务器，否则自动安装 llama.cpp + 档位 GGUF 并运行 | 默认：`auto`；`off` = 必须自备端点 |
 | `--auth-token TOKEN` | 每个请求都需要此令牌（见*安全*） | 不设置 = 无认证（默认） |
+| `--diar-backend ecapa\|resemblyzer` | 说话人声纹嵌入后端 | 默认：`ecapa`（多语言；resemblyzer 需手动 git 安装） |
 
-等效环境变量（默认值相同）：`ASR_BACKEND`、`ASR_MODEL`、`ASR_ALIGNER`、`ASR_DEVICE`、`SUMMARY_API_URL`、`SUMMARY_MODEL`、`SUMMARY_TIMEOUT`、`SUMMARIZE_MAX_TOKENS`、`SUMMARIZE_MAX_CHARS`、`SECONDED_TOKEN`。
-（`LM_STUDIO_URL` / `LM_STUDIO_MODEL` / `LM_STUDIO_TIMEOUT` 仍作为旧版别名可用。）
+等效环境变量（默认值相同）：`ASR_BACKEND`、`ASR_MODEL`、`ASR_ALIGNER`、`ASR_DEVICE`、`SUMMARY_API_URL`、`SUMMARY_MODEL`、`SUMMARY_TIMEOUT`、`SUMMARY_LOAD_WAIT`、`SUMMARY_RETRIES`、`SUMMARIZE_TIMEOUT`、`SUMMARIZE_MAX_TOKENS`、`SUMMARIZE_MAX_CHARS`、`SECONDED_TOKEN`、`SECONDED_TIER`、`SECONDED_LIVE_BACKEND`、`LIVE_ASR_MODEL`、`LIVE_COMMIT_MODEL`、`LIVE_ASR_LANGUAGE`、`SECONDED_TTS_BACKEND`、`SECONDED_TTS_MODEL`、`SECONDED_TTS_URL`、`SECONDED_TTS_VOICE`、`SECONDED_LLM_URL`、`SECONDED_LLM_MODEL`、`LLM_MODEL_PATH`、`LLM_PORT`、`SECONDED_LLM_INSTALL`、`TRANSLATE_TIMEOUT`、`TRANSLATE_MAX_TOKENS`、`TRANSLATE_MAX_CONCURRENCY`、`SECONDED_VOICES_DIR`、`SECONDED_VOICE_MATCH`、`DIAR_BACKEND`、`MEETINGS_OUTPUT_DIR`、`SECONDED_LLM_CTX`、`SECONDED_CACHE_DIR`。
+（`LM_STUDIO_URL` / `LM_STUDIO_MODEL` / `LM_STUDIO_TIMEOUT` / `LM_STUDIO_BIN` 仍作为旧版别名可用。）
 
 ### 模型选择 — 示例
 ```bash
-# 默认：Qwen3-ASR 1.7B（CPU）+ 8080 端口的本地大模型
+# 默认：Qwen3-ASR 1.7B（设备自动：Apple Silicon GPU / CPU）+ 8080 端口的本地大模型
 python server.py
 
 # 通过 faster-whisper 使用 Whisper large-v3，摘要用 LM Studio 的 14B
@@ -176,23 +223,49 @@ python server.py --asr-backend faster-whisper \
 ```
 摘要后端：将 `--summary-url` 指向**任意** OpenAI 兼容服务器 — LM Studio（`:1234`）、llama.cpp server、vLLM、Strata、Ollama（`/v1`）等。指向 LM Studio（1234 端口）时会通过 `lms` 自动加载指定模型；其他后端需保证模型已常驻（未加载时会给出清晰报错）。支持推理模型：`content` 为空时使用 `reasoning_content`。**什么都没配置也绝不跳过：**服务器会先在本地端口发现并接管已运行的 LM Studio / Ollama / llama-server；实在找不到时，首次启动会自动安装 llama.cpp + 适配硬件档位的 GGUF（一次性下载，`--llm-install off` 可关闭），并常驻一个 `llama-server` 供摘要与实时翻译使用。
 
-## 性能（默认模型、CPU ASR 实测）
+### 模型档位（设计：[issue #1](https://github.com/yyd330/seconded/issues/1)）
+
+三个按硬件缩放的模型束 — ⚡ Minimum（~4 GB）、⚖️ Balanced（~7 GB，推荐）、👑 Best（16 GB+/GPU）— 注册于 `tiers.py`，并带许可台账（`NOTICES.md`，用 `python tiers.py` 重新生成）。启动时探测内存/GPU/核数并给出建议档位；`GET /api/tiers` 返回完整注册表。
+
+```bash
+python server.py --tier auto        # 应用为本机探测到的档位
+python server.py --tier balanced    # 或显式指定（env SECONDED_TIER）
+```
+
+档位应用的插槽：会后 ASR（Balanced 用 `Qwen3-ASR-0.6B`，Best 用 `1.7B`）、实时通道的**提交模型**（whisper base / small / large-v3-turbo），以及 **LLM 槽位** — 没有已配置或可接管的端点时，自动安装档位的 GGUF（`Qwen3.5-2B/4B/9B` Q4_K_M，Apache-2.0）+ MIT 许可的 llama.cpp 运行时，并常驻 `llama-server` 服务摘要与翻译（进度见 `GET /api/state → models.llm_setup`；`--llm-install off` 关闭）。显式的 `--asr-model` / `ASR_MODEL` 或 `--live-backend` 永远优先。
+
+### 实时模式 — 默认开启
+
+装上 `sherpa-onnx` + `faster-whisper` 两个可选包后，实时会议**端到端全实时**，无需任何参数。双速通道：流式 zipformer 边说边出**部分结果**，多语言 Whisper 提交模型（随档位缩放，Apple Silicon 上走 MPS）在每句话结束后 ~0.5–1 秒**定稿** — 定稿文本才进入字幕、翻译与配音（实测 Balanced ≈0.9 s；首句译文 + 首段配音 ≈2.5–3.5 s）。退化链：`hybrid` → `whisper-live` → `sherpa` → 经典 ~45 秒块模式；语言策略：长音频由 Whisper 检测语言，短片段沿用最近的可信检测结果，`LIVE_ASR_LANGUAGE` 可硬指定；中英之外的会议会自动隐藏流式部分结果、只显示定稿行。`curl localhost:8765/api/live` 查看当前通道与提交延迟。
+
+### 配音朗读 + 声音档案（知情同意）
+
+译文默认在**服务器端**合成（Kokoro 中英 int8 音色，首次使用一次性下载），以短 WAV 推给按下 🔊 的客户端；浏览器内置语音是回退。**硬性规则：配音从不现场克隆声音** — 只有*预先录制并明确同意*的声音档案（`voices.py`，issue #4）才能绑定到会话说话人，未录入者永远使用内置音色。录音同意文件与声纹并存于 `~/.local/share/seconded/voices/`，从不联网。
+
+（双速实时通道、翻译时延预算、声音档案 API 的完整说明见 [English](README.md)。）
+
+## 性能
+
+默认模型实测；ASR 设备为 `auto`（Apple Silicon 上默认走 GPU，否则 CPU）。
+
 | 步骤 | 速度 |
 |---|---|
-| 转写（Qwen3-ASR 1.7B + 对齐器） | 12 核 CPU 约 1.1 倍实时，但在会议**进行中**按 45 秒块增量执行 — 会后只需等待未处理的尾部 |
+| 转写（Qwen3-ASR 1.7B + 对齐器） | 12 核 CPU 约 1.1 倍实时；**Apple Silicon GPU（MPS，该平台默认）约 5–6 倍实时** — 且在会议**进行中**按 45 秒块增量执行，会后只需等待未处理的尾部 |
 | 说话人分离 | 每分钟音频约 1 秒 |
 | 摘要（GPU 上本地 30B 级 IQ4 模型） | 典型会议约 10–30 秒；随长度增长 |
 
 一场 84 分钟的会议此前需要约 95 分钟的会后转写；启用增量转写后，同一场会议在最后一块转写完成后几秒即结束（另加说话人分离与摘要）。长音频自动切分为 ≤45 秒片段 — Qwen3-ASR 单次调用超过约 70 秒会静默退化，因此 qwen 后端总是在低能量边界切分长音频，并把单词时间戳合并回全局时间。faster-whisper 原生支持长音频（VAD 过滤，无需切分）。
 
-## 说明 / 已知限制
+## 已知限制
 - 实时字幕**就是**正式转写，绝非低质量预览：回退块模式下每块只转写一次并被最终管线复用；流式通道由实时提交模型（真正的 Whisper，随档位缩放）逐句定稿，最终由会后精确转写替换。
 - 说话人分离质量取决于音频分离程度；重叠发言可能标错。单人会议天然准确。
 - 摘要器通过 `SUMMARY_API_URL` 指向的后端工作（见上文*模型选择*）；什么都没配置时会自动拉起（接管本地服务器，或首次安装 llama.cpp + 档位 GGUF），除非 `--llm-install off`。
 - 模型首次下载后缓存在 `~/.cache/huggingface/`；自动安装的 LLM 组件位于 `~/.cache/seconded/models/llm/`（GGUF）与 `~/.cache/seconded/llama/`（运行时）。
 
-## 安全 — 暴露前必读
-Seconded 默认**不启用认证** — 在你自己的可信局域网里这正是设计初衷：打开页面就能录音。如果你的网络可被他人访问，请启用共享访问令牌：
+## 安全
+
+> [!IMPORTANT]
+> Seconded 默认**不启用认证** — 在你自己的可信局域网里这正是设计初衷：打开页面就能录音。如果你的网络可被他人访问，请先启用共享访问令牌再对外暴露。
 
 ```bash
 python server.py --auth-token "$(openssl rand -hex 16)"   # 或：export SECONDED_TOKEN=***
@@ -200,7 +273,8 @@ python server.py --auth-token "$(openssl rand -hex 16)"   # 或：export SECONDE
 
 设置令牌后，每个请求都必须携带：浏览器会看到样式化的登录页（cookie 保持 30 天）；脚本可传 `X-Seconded-Token: ***`、`Authorization: Bearer *** 或 `?token=***（用于 SSE）。错误令牌返回 401；比较采用恒定时间算法。systemd 可在服务单元中添加 `Environment=SECONDED_TOKEN=...`。
 
-注意服务器绑定 `0.0.0.0`（局域网其他设备需要）。即使有令牌，也建议用隧道（WireGuard、Tailscale）而不是向互联网端口转发。自签名根 CA 每次安装独立生成，永不离开你的机器。
+> [!WARNING]
+> 服务器绑定 `0.0.0.0`（局域网其他设备需要）。即使有令牌，也建议用隧道（WireGuard、Tailscale）而不是向互联网端口转发。自签名根 CA 每次安装独立生成，永不离开你的机器。
 
 ## 帮助与文档
 [疑难排查（英文）](docs/TROUBLESHOOTING.md) · [贡献指南（英文）](.github/CONTRIBUTING.md) ·

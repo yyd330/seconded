@@ -46,6 +46,17 @@ def test_server_args_compile():
     # no LLM / no token / no https → clean minimal args
     b = cli.server_args({"tier": "auto", "port": 8765})
     assert b == ["--port", "8765", "--tier", "auto"], b
+    # declining the auto-installed LLM compiles to --llm-install off;
+    # accepting it (llm_auto true) compiles to nothing (auto is default)
+    c = cli.server_args({"tier": "auto", "port": 8765, "llm_auto": False})
+    assert c[-2:] == ["--llm-install", "off"], c
+    d = cli.server_args({"tier": "auto", "port": 8765, "llm_auto": True})
+    assert d == ["--port", "8765", "--tier", "auto"], d
+    # an explicit LLM endpoint always wins over the opt-out
+    e = cli.server_args({"tier": "auto", "port": 8765, "llm_auto": False,
+                         "llm": {"url": "http://h:1/v1/chat/completions",
+                                 "model": "m"}})
+    assert "--llm-install" not in e, e
     print("  OK")
 
 

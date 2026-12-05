@@ -24,7 +24,10 @@
 Three user-selectable tiers (a quality/speed dial, never a feature gate),
 each a bundle of four model slots, plus common always-on components:
 
-    slots: live_asr   streaming ASR for live subtitles (~1 s behind speech)
+    slots: live_asr   live lane (~1 s behind speech): the streaming model
+                      paints the partials, the slot's `commit` model produces
+                      the committed utterance text that translation + dubbing
+                      build on (issue #2 live-quality review)
            final_asr  accurate post-meeting transcription pass
            llm        translation + summary (OpenAI-compatible endpoint)
            tts        server-side streaming voice for translated output
@@ -65,39 +68,82 @@ ALLOWED_LICENSES = {"Apache-2.0", "MIT"}
 
 def _m(model_id: str, license: str, *, approx_mb: int | None = None,
        ready: bool = False, backend: str | None = None, note: str = "",
-       alt: "dict | None" = None):
+       alt: "dict | None" = None, commit: "dict | None" = None,
+       gguf: "dict | None" = None):
     """One model slot entry. `ready` = Seconded can already load/use it.
-    `alt` = secondary model the slot switches to for some inputs."""
+    `alt` = secondary model the slot switches to for some inputs.
+    `commit` = secondary model that produces the slot's committed output
+    while the primary one streams (live_asr: partials vs final utterance text).
+    `gguf` = {repo, file} — the concrete single-file download (llm slot),
+    fetchable as-is by llm_setup.py."""
     return {"id": model_id, "license": license, "approx_mb": approx_mb,
-            "ready": ready, "backend": backend, "note": note, "alt": alt}
+            "ready": ready, "backend": backend, "note": note, "alt": alt,
+            "commit": commit, "gguf": gguf}
 
 
-_TURBO_LLM = ("Point SECONDED_LLM_URL (or SUMMARY_API_URL) at any "
-              "OpenAI-compatible server (llama.cpp, LM Studio, vLLM, Ollama "
-              "/v1) — works today; --llm-launch GGUF boots a resident "
-              "llama-server here")
+#: live_asr partial lane — still the best small Apache-2.0 zh+en streaming
+#: transducer in the sherpa zoo (2026-12-03 review: the 2025 kroko /
+#: PengChengStarling successors are English-only or license-unclear); every
+#: tier streams with it and differs in the COMMIT lane model below, which is
+#: what the transcript, live translation and dubbing actually build on.
+_LIVE_STREAM = ("csukuangfj/sherpa-onnx-streaming-zipformer-bilingual-"
+                "zh-en-2023-02-20")
+
+
+def _live(commit_id: str, commit_mb: int, note: str,
+          commit_note: str) -> dict:
+    return _m(_LIVE_STREAM, "Apache-2.0", approx_mb=200, ready=True,
+              backend="hybrid", note=note,
+              commit=_m(commit_id, "MIT", approx_mb=commit_mb, ready=True,
+                        backend="faster-whisper",
+                        note="committed live text (multilingual, language-"
+                             "detecting; what translation + dubbing build "
+                             f"on) — {commit_note}"))
+
+
+#: The llm slot uses any OpenAI-compatible server you already run (point
+#: SECONDED_LLM_URL / SUMMARY_API_URL at it, or --llm-launch a GGUF). When
+#: nothing is configured or discovered, Seconded installs exactly this GGUF
+#: plus a llama.cpp runtime on first launch (llm_setup.py) — the slot is
+#: never silently skipped. Opt out with --llm-install off.
+_TURBO_LLM = ("any OpenAI-compatible server works too (SECONDED_LLM_URL / "
+              "SUMMARY_API_URL, or --llm-launch your own GGUF); with nothing "
+              "configured or found, this GGUF + a llama.cpp runtime "
+              "auto-install on first launch (--llm-install off to disable)")
+
+
+def _llm(gguf_repo: str, gguf_file: str, approx_mb: int,
+         note: str) -> dict:
+    return _m(gguf_repo, "Apache-2.0", approx_mb=approx_mb, ready=True,
+              backend="llama-server", note=note,
+              gguf={"repo": gguf_repo, "file": gguf_file})
 
 TIER_META = {
     "minimum": {"label": "⚡ Minimum", "ram_gb": 4,
-                "desc": "Smallest footprint; one small streaming model does live + final ASR."},
+                "desc": "Smallest footprint: streaming zh+en partials with "
+                        "whisper-base committed live text; same small model "
+                        "for the post-meeting pass."},
     "balanced": {"label": "⚖️ Balanced", "ram_gb": 7, "default": True,
-                 "desc": "Recommended default: streaming live ASR + accurate post-meeting pass."},
+                 "desc": "Recommended default: streaming partials + "
+                         "whisper-small committed live text (multilingual) + "
+                         "accurate post-meeting pass."},
     "best": {"label": "👑 Best", "ram_gb": 16,
-             "desc": "16 GB+ or GPU machines: strongest models in every slot."},
+             "desc": "16 GB+ or GPU machines: strongest models in every slot "
+                     "— whisper large-v3-turbo commits the live lane."},
 }
 
 TIERS = {
     "minimum": {
         "slots": {
-            "live_asr": _m("csukuangfj/sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20",
-                           "Apache-2.0", approx_mb=200, ready=True,
-                           backend="sherpa-onnx",
-                           note="RTF ≈0.05 on CPU; zh+en first-class (issue #2)"),
+            "live_asr": _live("Systran/faster-whisper-base", 145,
+                              "streaming partials RTF ≈0.05 on CPU (issue #2); "
+                              "commits multilingual (issue #2 live-quality review)",
+                              "≈0.5 s/utterance on a 4 GB CPU box"),
             "final_asr": _m("sherpa-onnx/streaming-zipformer-bilingual-zh-en",
                             "Apache-2.0", approx_mb=100,
                             note="same streaming model for the post-meeting pass"),
-            "llm": _m("Qwen/Qwen3.5-2B Q4_K_M", "Apache-2.0", approx_mb=1400,
-                      note=_TURBO_LLM + "; 0.8B 'turbo' option for very weak CPUs"),
+            "llm": _llm("unsloth/Qwen3.5-2B-GGUF", "Qwen3.5-2B-Q4_K_M.gguf",
+                        1280, "Q4_K_M — fits ~4 GB boxes; " + _TURBO_LLM),
             "tts": _m("kokoro-int8-multi-lang-v1_1 (Kokoro-82M)", "Apache-2.0",
                       approx_mb=600, ready=True, backend="sherpa-onnx",
                       note="zh+en dubbing voice, auto-downloaded on first use "
@@ -107,19 +153,17 @@ TIERS = {
     },
     "balanced": {
         "slots": {
-            "live_asr": _m("csukuangfj/sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20",
-                           "Apache-2.0", approx_mb=200, ready=True,
-                           backend="sherpa-onnx",
-                           note="RTF ≈0.05 on CPU (issue #2)",
-                           alt=_m("csukuangfj/sherpa-onnx-whisper-base.en",
-                                  "MIT", approx_mb=220,
-                                  note="streaming-whisper path for meetings not "
-                                       "primarily zh/en (not wired yet)")),
+            "live_asr": _live("Systran/faster-whisper-small", 484,
+                              "streaming partials RTF ≈0.05 on CPU (issue #2); "
+                              "commits multilingual, ~2 s ahead of real time "
+                              "on Apple/Coffee-lake CPUs (measured 2026-12-03)",
+                              "~3x the accuracy of base on short utterances"),
             "final_asr": _m("Qwen/Qwen3-ASR-0.6B", "Apache-2.0", approx_mb=1800,
                             ready=True, backend="qwen",
                             note="accurate post-meeting pass via the existing qwen backend"),
-            "llm": _m("Qwen/Qwen3.5-4B Q4_K_M", "Apache-2.0", approx_mb=2600,
-                      note=_TURBO_LLM),
+            "llm": _llm("unsloth/Qwen3.5-4B-GGUF", "Qwen3.5-4B-Q4_K_M.gguf",
+                        2740, "Q4_K_M — the quality/footprint default; "
+                        + _TURBO_LLM),
             "tts": _m("kokoro-int8-multi-lang-v1_1 (Kokoro-82M)", "Apache-2.0",
                       approx_mb=600, ready=True, backend="sherpa-onnx",
                       note="zh+en dubbing voice, auto-downloaded on first use "
@@ -129,19 +173,18 @@ TIERS = {
     },
     "best": {
         "slots": {
-            "live_asr": _m("csukuangfj/sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20",
-                           "Apache-2.0", approx_mb=200, ready=True,
-                           backend="sherpa-onnx",
-                           note="issue #2b: streaming-whisper-large-v3 is the "
-                                "strongest upgrade path for this slot",
-                           alt=_m("openai/whisper-large-v3 (streaming)",
-                                  "Apache-2.0", approx_mb=3100,
-                                  note="not wired yet (issue #2b)")),
+            "live_asr": _live("deepdml/faster-whisper-large-v3-turbo-ct2", 1618,
+                              "streaming partials RTF ≈0.05 on CPU (issue #2); "
+                              "live text approaches the final-pass model's "
+                              "(issue #2b: the unwired streaming-whisper "
+                              "upgrade this replaces)",
+                              "near-final-pass live quality on 16 GB+/GPU"),
             "final_asr": _m("Qwen/Qwen3-ASR-1.7B", "Apache-2.0", approx_mb=3600,
                             ready=True, backend="qwen",
                             note="today's default model"),
-            "llm": _m("Qwen/Qwen3.5-9B Q4_K_M", "Apache-2.0", approx_mb=5500,
-                      note=_TURBO_LLM + " — 'your own big local model' is a first-class option"),
+            "llm": _llm("unsloth/Qwen3.5-9B-GGUF", "Qwen3.5-9B-Q4_K_M.gguf",
+                        5680, "Q4_K_M — strongest bundle default; "
+                        + _TURBO_LLM),
             "tts": _m("Qwen/Qwen3-TTS-12Hz-1.7B-Base", "Apache-2.0", approx_mb=3400,
                       note="voice-preserving dubbing via enrolled profiles "
                            "(voices.py, issues #3/#4); runs on the Kokoro int8 "
@@ -159,6 +202,11 @@ COMMON = [
                         "online live speaker tracker, issue #2)"),
     _m("inworld/voice-isolator-64m", "Apache-2.0", approx_mb=64,
        note="optional noisy-room cleanup"),
+    _m("ggml-org/llama.cpp (llama-server binary)", "MIT", approx_mb=45,
+       ready=True, backend="llama-server",
+       note="resident inference runtime for the llm slot; one-time download "
+            "of the official prebuilt release for this platform "
+            "(llm_setup.py) — --llm-install off disables the auto-install"),
 ]
 
 
@@ -264,7 +312,9 @@ def notices_markdown() -> str:
                   "|---|---|---|---|---|"]
         for slot in SLOTS:
             m = TIERS[tier_id]["slots"][slot]
-            for m in [m] + ([m["alt"]] if m.get("alt") else []):
+            lane = [m] + ([m["alt"]] if m.get("alt") else []) \
+                   + ([m["commit"]] if m.get("commit") else [])
+            for m in lane:
                 status = "ready" if m["ready"] else "pending"
                 size = f"{m['approx_mb']} MB" if m["approx_mb"] else "—"
                 lines.append(f"| {slot} | {m['id']} | {m['license']} | {size} | {status} |")

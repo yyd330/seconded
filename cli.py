@@ -294,6 +294,17 @@ def chat_url(base_url: str) -> str:
     return base + "/chat/completions"
 
 
+def tier_llm_note() -> str:
+    """Human size hint for the auto-installed LLM of the suggested tier."""
+    try:
+        import tiers
+        tier = tiers.auto_tier(tiers.detect_hardware())
+        mb = tiers.bundle(tier)["slots"]["llm"].get("approx_mb") or 0
+        return f"~{mb / 1000:.1f} GB, tier {tier}"
+    except Exception:
+        return "~1.3–5.7 GB by tier"
+
+
 def hardware_line() -> str:
     try:
         import tiers
@@ -355,8 +366,6 @@ def wizard(name: str = DEFAULT_PROFILE) -> dict:
             llm = {"url": chat_url(f["url"]), "model": model}
         elif choice == "n":
             llm = None
-            print(warn("no LLM — transcripts and diarization still work; "
-                       "summaries and translation stay disabled until you configure one."))
         else:
             llm = wizard_llm_manual()
     else:
@@ -371,9 +380,19 @@ def wizard(name: str = DEFAULT_PROFILE) -> dict:
                 print(ok(f"found {f['label']} — using model {model}"))
         if llm is None and ask_yes("Enter an LLM URL manually?", True):
             llm = wizard_llm_manual()
-        if llm is None:
-            print(warn("no LLM configured — summaries and translation stay "
-                       "disabled until you reconfigure (seconded launch --reconfigure)."))
+
+    llm_auto = True
+    if llm is None:
+        # the never-skip path: instead of silently shipping an assistant
+        # without its summarizer, offer to bring our own llama.cpp + model
+        print(info("no LLM endpoint configured."))
+        llm_auto = ask_yes(
+            f"Let Seconded bring its own? First launch installs llama.cpp + "
+            f"a local LLM for your hardware ({tier_llm_note()}) — one-time "
+            "download, nothing leaves the machine afterwards.", True)
+        if not llm_auto:
+            print(warn("no LLM — summaries and translation stay disabled "
+                       "until you reconfigure (seconded launch --reconfigure)."))
 
     # ---- auth ----
     print()
@@ -385,7 +404,7 @@ def wizard(name: str = DEFAULT_PROFILE) -> dict:
         print(ok(f"access token: {head(token)}  — you'll enter it once per device"))
 
     p = {"name": name, "tier": tier, "port": port, "https_port": https_port,
-         "llm": llm, "token": token}
+         "llm": llm, "llm_auto": llm_auto, "token": token}
     path = save_profile(p)
     print(ok(f"profile saved to {path}"))
     return p
@@ -416,6 +435,8 @@ def server_args(p: dict) -> "list[str]":
     if llm.get("url"):
         args += ["--summary-url", llm["url"], "--summary-model", llm.get("model", "local-model"),
                  "--llm-url", llm["url"], "--llm-model", llm.get("model", "local-model")]
+    elif p.get("llm_auto") is False:
+        args += ["--llm-install", "off"]
     if p.get("token"):
         args += ["--auth-token", p["token"]]
     return args
@@ -713,9 +734,16 @@ def doctor_checks(p: "dict | None") -> "list[Check]":
         if found:
             checks.append(Check("info", "LLM", "not configured, but reachable: " +
                                 found[0]["label"], "seconded launch --reconfigure"))
+        elif (p or {}).get("llm_auto") is False:
+            checks.append(Check("warn", "LLM", "not configured, auto-install "
+                                "opted out (llm_auto: false)",
+                                "seconded launch --reconfigure to enable the "
+                                "built-in llama.cpp + tier model setup"))
         else:
-            checks.append(Check("warn", "LLM", "not configured and none reachable",
-                                "summaries/translation stay off; start LM Studio or Ollama"))
+            checks.append(Check("info", "LLM", "not configured, none reachable "
+                                "— the server will auto-set one up",
+                                "first launch installs llama.cpp + the tier "
+                                "model (--llm-install off to disable)"))
     port = (p or {}).get("port", DEFAULT_PORT)
     if running_pid():
         checks.append(Check("ok", "server", f"background pid {running_pid()}"))

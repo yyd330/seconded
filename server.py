@@ -74,6 +74,7 @@ from flask import Flask, Response, jsonify, request, send_file
 from asr_engine import ASREngine, BACKENDS, join_text
 from diarize import SpeakerSegment, assign_speakers, diarize, load_embedder
 import live as livemod
+import llm_setup
 import summarize as _summarize_mod
 from summarize import summarize
 import report
@@ -106,6 +107,12 @@ LIVE_BACKEND = (os.environ.get("SECONDED_LIVE_BACKEND") or "auto").lower()
 LIVE_ASR_MODEL = os.environ.get("LIVE_ASR_MODEL") or None
 LIVE_COMMIT_MODEL = (os.environ.get("LIVE_COMMIT_MODEL")
                      or livemod.DEFAULT_COMMIT_MODEL)
+# LLM slot auto-setup (never skip the summarizer/translator): auto (default)
+# | off. "auto" = when no endpoint is configured AND none is discovered on
+# the local ports, install the llama.cpp runtime + the tier's GGUF in the
+# background and run a resident llama-server (llm_setup.py).
+# Env: SECONDED_LLM_INSTALL; overridden by --llm-install.
+LLM_INSTALL = (os.environ.get("SECONDED_LLM_INSTALL") or "auto").lower()
 # Server-side TTS for translated speech (issue #3): auto (default) | off |
 # sherpa | http | fake. "auto" = sherpa-onnx with the zh+en Kokoro int8 model
 # (one-time download on first use); audio is still only produced while a
@@ -1249,7 +1256,8 @@ def api_state():
                                  "dubbing": TTS_BACKEND not in ("", "off", "none")},
                     "models": {"asr": engine.description,
                                "summary": _summarize_mod.MODEL,
-                               "summary_url": _summarize_mod.LMSTUDIO_URL}})
+                               "summary_url": _summarize_mod.LMSTUDIO_URL,
+                               "llm_setup": llm_setup.status()}})
 
 
 @app.route("/start", methods=["POST"])
@@ -1473,9 +1481,17 @@ def api_translate():
     if err:
         # fail the click now, not the meeting: an actionable message beats a
         # silent lane that dies with "connection error" mid-Zoom
-        return jsonify({"error": err +
-                        " — start your LLM server (LM Studio / llama-server / "
-                        "Ollama) and try again; `seconded doctor` checks this"}), 409
+        st = llm_setup.status()
+        if st["phase"] in llm_setup.BUSY_PHASES:
+            hint = (f"local LLM setup in progress ({st['detail']}) — try "
+                    "again in a moment")
+        elif st["phase"] == "failed":
+            hint = ("local LLM setup failed — run `seconded doctor`, or "
+                    "start LM Studio / Ollama / llama-server and retry")
+        else:
+            hint = ("start your LLM server (LM Studio / llama-server / "
+                    "Ollama) and try again; `seconded doctor` checks this")
+        return jsonify({"error": err + " — " + hint}), 409
     source = data.get("source") or "auto"
     if source != "auto" and source not in _translate_mod.TARGET_LANGUAGES:
         return jsonify({"error": f"unsupported source language: {source}"}), 400
@@ -2243,6 +2259,52 @@ def _lan_ip() -> str:
         s.close()
 
 
+_LLM_PROC = None       # managed llama-server, when we start one
+
+
+def _llm_configured(args) -> bool:
+    """True when an LLM endpoint was explicitly provided (flag or env,
+    including the legacy LM_STUDIO_* aliases) — auto-setup stands down."""
+    env = os.environ
+    return bool(args.summary_url or args.llm_url or args.llm_launch
+                or env.get("SUMMARY_API_URL") or env.get("SECONDED_LLM_URL")
+                or env.get("LM_STUDIO_URL") or env.get("LM_STUDIO_MODEL"))
+
+
+def _bring_up_local_llm(port: int):
+    """LLM slot auto-setup (the never-skip path): adopt a discovered local
+    OpenAI-compatible server, else install the llama.cpp runtime + this
+    tier's GGUF and launch a resident llama-server (llm_setup.py). Runs in
+    the background so the UI is reachable during first-run downloads; when
+    done it wires the translation slot — and the summary slot, which was
+    unconfigured by definition here, so adopting is safe. Only called when
+    _llm_configured(args) is false and --llm-launch isn't in use."""
+    def _progress(msg):
+        log.info("llm setup: %s", msg)
+        sse_broadcast("status", {"msg": f"local LLM setup — {msg}"})
+
+    def _run():
+        global _LLM_PROC
+        tier = (ACTIVE_TIER if ACTIVE_TIER in tiers.TIER_ORDER
+                else tiers.auto_tier(tiers.detect_hardware()))
+        try:
+            res = llm_setup.bring_up(tier, port=port, progress=_progress)
+            _LLM_PROC = res.get("proc")
+            _translate_mod.configure_llm(url=res["url"], model=res["model"])
+            _summarize_mod.LMSTUDIO_URL = res["url"]
+            _summarize_mod.MODEL = res["model"]
+            _progress(f"ready — {res['label']} (model {res['model']})")
+            sse_broadcast("status", {"msg": f"LLM ready — {res['label']}"})
+        except Exception as e:                        # noqa: BLE001
+            llm_setup.mark_failed(e)
+            log.error("LLM slot setup failed: %s — start LM Studio/Ollama, "
+                      "point --summary-url at an endpoint, or run "
+                      "`seconded doctor`; summaries/translation stay "
+                      "unavailable until one answers", e)
+            sse_broadcast("status", {"msg": f"LLM setup failed: {e}"})
+    threading.Thread(target=_run, daemon=True, name="llm-setup").start()
+
+
 def _apply_tier(args):
     """Resolve --tier against the bundle registry (issue #1) and apply the
     slots whose backend is already wired; 'off' keeps today's per-flag
@@ -2269,9 +2331,6 @@ def _apply_tier(args):
             and not args.asr_model and not os.environ.get("ASR_MODEL")):
         engine.model_id = fa["id"]
         log.info("final ASR model from tier: %s", engine.model_id)
-    if not b["slots"]["llm"]["ready"]:
-        log.info("llm slot: bundled weights pending — using configured "
-                 "endpoint %s (%s)", _summarize_mod.LMSTUDIO_URL, _summarize_mod.MODEL)
     la = b["slots"]["live_asr"]
     commit = la.get("commit")
     if (la["ready"] and commit and not getattr(args, "live_commit_model", None)
@@ -2379,7 +2438,17 @@ if __name__ == "__main__":
                          "llama-server binary; env LLM_MODEL_PATH)")
     ap.add_argument("--llm-port", type=int,
                     default=int(os.environ.get("LLM_PORT", "8081")),
-                    help="port for --llm-launch (env LLM_PORT, default 8081)")
+                    help="port for --llm-launch and for the auto-installed "
+                         "llama-server (env LLM_PORT, default 8081)")
+    ap.add_argument("--llm-install", choices=["auto", "off"],
+                    default=os.environ.get("SECONDED_LLM_INSTALL", "auto"),
+                    help="LLM slot auto-setup: auto (default) = if no LLM "
+                         "endpoint is configured and none is found on the "
+                         "local ports, install the llama.cpp runtime + this "
+                         "tier's GGUF (first-run download) and run a resident "
+                         "llama-server; off = never install — summaries and "
+                         "translation then require your own endpoint. "
+                         "Env: SECONDED_LLM_INSTALL.")
     ap.add_argument("--auth-token",
                     default=os.environ.get("SECONDED_TOKEN") or None,
                     help="require this access token for every request (env SECONDED_TOKEN). "
@@ -2400,8 +2469,12 @@ if __name__ == "__main__":
         # reachable while llama.cpp loads the weights
         def _bring_up_llm():
             try:
+                binary = shutil.which("llama-server")
+                if not binary:      # GGUF supplied but no runtime: install one
+                    binary = llm_setup.install_runtime(
+                        progress=lambda m: log.info("llama.cpp runtime: %s", m))
                 _proc, url = _translator_mod.launch_llama_server(
-                    args.llm_launch, port=args.llm_port)
+                    args.llm_launch, port=args.llm_port, binary=binary)
                 _translate_mod.configure_llm(url=url, model="seconded-llm")
                 log.info("translation slot: resident llama-server at %s", url)
             except Exception as e:
@@ -2436,6 +2509,20 @@ if __name__ == "__main__":
                      aligner=args.asr_aligner, device=args.asr_device)
     _summarize_mod.configure(url=args.summary_url, model=args.summary_model)
     _apply_tier(args)
+    LLM_INSTALL = args.llm_install              # noqa: PLW0603
+    if (LLM_INSTALL != "off" and not _llm_configured(args)
+            and not args.llm_launch):
+        log.info("llm slot: nothing configured — bringing one up in the "
+                 "background (adopt any local server, else install "
+                 "llama.cpp + the %s model; --llm-install off disables)",
+                 ACTIVE_TIER if ACTIVE_TIER in tiers.TIER_ORDER else
+                 "hardware-suggested tier's")
+        _bring_up_local_llm(args.llm_port)
+    elif LLM_INSTALL == "off" and not _llm_configured(args):
+        llm_setup.mark_off()
+        log.warning("llm slot: auto-install disabled (--llm-install off) and "
+                    "no endpoint configured — summaries/translation refuse "
+                    "until SUMMARY_API_URL / --summary-url points somewhere")
     log.info("ASR: %s", engine.description)
     _lane = _live_kind()
     log.info("Live ASR lane: %s%s", _lane,

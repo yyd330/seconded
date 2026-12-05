@@ -115,14 +115,6 @@ def _pdir(name: str) -> str:
     return os.path.join(voices_dir(), s) if s else ""
 
 
-def _read_wav(path: str):
-    import soundfile as sf
-    data, sr = sf.read(path, dtype="float32")
-    if data.ndim > 1:
-        data = data.mean(axis=1)
-    return data, sr
-
-
 def _next_sid() -> int:
     """Monotonic per-profile TTS voice id. A deleted profile's sid must never
     come back (the TTS lane would clone a stranger's voice under it), so the

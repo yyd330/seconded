@@ -21,6 +21,10 @@ versions follow [SemVer](https://semver.org/spec/v2.0.0.html).
   (`llm_auto: false`). SIGTERM now tears the managed child down too.
 
 ### Changed
+- The four READMEs are now pure user documentation: issue-number links and
+  work-in-progress mentions removed from their bodies (they stay in
+  AGENTS.md / CHANGELOG, the internal readers). Quick starts state the
+  first-start download sizes and where stalled downloads are diagnosed.
 - **README redesign:** centered hero (tagline, badge row, screenshot), a
   highlights table, a Contents strip, a mermaid pipeline diagram, GitHub
   alerts for security, a Files table and a Summary-templates table; feature

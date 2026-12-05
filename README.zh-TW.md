@@ -67,14 +67,14 @@ OpenAI 相容 API，也可由 Seconded 自動為您啟動一個。
 - `server.py` — Flask 伺服器：SSE 即時字幕、音訊串流接收、檔案上傳（ffmpeg 擷取音訊）、最終處理管線、即時翻譯 + 配音編排、依工作階段下載（md/pdf/vtt/wav）
 - `asr_engine.py` — 可插拔 ASR 後端：`qwen`（Qwen3-ASR + ForcedAligner）與 `faster-whisper`（任何 Whisper/CT2 模型），API 相同，透過環境變數或命令列參數選擇
 - `diarize.py` — 說話者分離（ECAPA-TDNN 嵌入 + sklearn 聚類；可用 `--diar-backend resemblyzer` 切換為更輕量的英語後備方案）+ 串流通道共用的單句聲紋嵌入器
-- `live.py` — 串流即時管線（issue #2）：能量 VAD 微切分、雙速即時通道（hybrid = 串流部分結果 + Whisper 提交定稿）、線上說話者質心、語句紀錄
+- `live.py` — 串流即時管線：能量 VAD 微切分、雙速即時通道（hybrid = 串流部分結果 + Whisper 提交定稿）、線上說話者質心、語句紀錄
 - `summarize.py` — 面向任何 OpenAI 相容後端的摘要器：7 種使用者範本（另有 1 個隱藏的舊版別名）、語言偵測與輸出語言規則
 - `report.py` — 轉錄 + 摘要的 Markdown/PDF 渲染（CJK 字型安全）
-- `tiers.py` — 依硬體級別組織的模型包註冊表 + 硬體自動偵測（[issue #1](https://github.com/yyd330/seconded/issues/1)）；同時產生 `NOTICES.md`（模型授權）
-- `translator.py` — 常駐串流翻譯器（issue #3）：滾動上下文、串流解碼、斷句；可為 LLM 槽位的 GGUF 拉起常駐 `llama-server`
+- `tiers.py` — 依硬體級別組織的模型包註冊表 + 硬體自動偵測；同時產生 `NOTICES.md`（模型授權）
+- `translator.py` — 常駐串流翻譯器：滾動上下文、串流解碼、斷句；可為 LLM 槽位的 GGUF 拉起常駐 `llama-server`
 - `llm_setup.py` — LLM 槽位絕不缺席：優先接管已在執行的本機伺服器，否則自動安裝 llama.cpp（GitHub release，sha256 驗證）+ 級別 GGUF 並執行常駐 `llama-server`（`--llm-install`、`SECONDED_LLM_INSTALL`）
-- `tts.py` — 伺服器端 TTS 後端（issue #3）：sherpa-onnx 離線音色、任何 OpenAI 相容 `/v1/audio/speech` 端點、確定性測試音
-- `voices.py` — 預先錄製的聲音設定檔 + 知情同意紀錄（issue #4）：樣本錄音、聲紋比對、配音音色選擇
+- `tts.py` — 伺服器端 TTS 後端：sherpa-onnx 離線音色、任何 OpenAI 相容 `/v1/audio/speech` 端點、確定性測試音
+- `voices.py` — 預先錄製的聲音設定檔 + 知情同意紀錄：樣本錄音、聲紋比對、配音音色選擇
 - `static/index.html` — 網頁介面（深色主題）：即時字幕、擷取控制、上傳、工作階段歷史、下載
 - `static/i18n.js` — 介面翻譯（英文 / 简体中文 / 繁體中文 / Español）
 - `tests/` — 單元測試（無需模型）：`test_summarize.py`、`test_auth.py`、`test_session.py`、`test_live.py`、`test_translator.py`、`test_voices.py`、`test_tiers.py`、`test_llm_setup.py`、`test_asr_join.py`、`test_translate.py`、`test_report.py`、`test_cli.py`；`test_smoke.py` 針對執行中的伺服器
@@ -86,6 +86,8 @@ OpenAI 相容 API，也可由 Seconded 自動為您啟動一個。
 # Windows: .\seconded.ps1
 # 常用指令：seconded launch -d（背景執行）· status · stop · doctor（自我診斷）· --reconfigure
 ```
+
+首次啟動會從 Hugging Face 下載所選級別的模型束 — 一次性，約 4 GB（minimum）到 16 GB+（best）不等，終端機與介面狀態列都會顯示進度。若已連線的機器上下載卡住，`seconded doctor` 會指出原因（代理 / `HF_ENDPOINT` 鏡像），見[疑難排解指南](docs/TROUBLESHOOTING.md#setup--startup)。
 手動方式：
 ```bash
 ./setup.sh                        # 建立 venv + 安裝相依套件（首次執行：模型依需求下載）
@@ -223,7 +225,7 @@ python server.py --asr-backend faster-whisper \
 ```
 摘要後端：將 `--summary-url` 指向**任何** OpenAI 相容伺服器 — LM Studio（`:1234`）、llama.cpp server、vLLM、Strata、Ollama（`/v1`）等。指向 LM Studio（1234 連接埠）時會透過 `lms` 自動載入指定模型；其他後端需確保模型已常駐（未載入時會給出清晰錯誤訊息）。支援推理模型：`content` 為空時使用 `reasoning_content`。**什麼都沒設定也絕不跳過：**伺服器會先在本機埠探索並接管已執行的 LM Studio / Ollama / llama-server；真的找不到時，首次啟動會自動安裝 llama.cpp + 適用硬體級別的 GGUF（一次性下載，`--llm-install off` 可關閉），並常駐一個 `llama-server` 供摘要與即時翻譯使用。
 
-### 模型級別（設計：[issue #1](https://github.com/yyd330/seconded/issues/1)）
+### 模型級別
 
 三個依硬體縮放的模型包 — ⚡ Minimum（~4 GB）、⚖️ Balanced（~7 GB，建議）、👑 Best（16 GB+/GPU）— 註冊於 `tiers.py`，並附授權台帳（`NOTICES.md`，用 `python tiers.py` 重新產生）。啟動時探測記憶體/GPU/核心數並給出建議級別；`GET /api/tiers` 回傳完整註冊表。
 
@@ -240,7 +242,7 @@ python server.py --tier balanced    # 或顯式指定（env SECONDED_TIER）
 
 ### 配音朗讀 + 聲音設定檔（知情同意）
 
-譯文預設在**伺服器端**合成（Kokoro 中英 int8 音色，首次使用一次性下載），以短 WAV 推給按下 🔊 的客戶端；瀏覽器內建語音是後備。**硬性規則：配音從不現場複製聲音** — 只有*預先錄製並明確同意*的聲音設定檔（`voices.py`，issue #4）才能綁定到會話說話者，未錄入者永遠使用內建音色。錄音同意檔與聲紋並存於 `~/.local/share/seconded/voices/`，永不聯網。
+譯文預設在**伺服器端**合成（Kokoro 中英 int8 音色，首次使用一次性下載），以短 WAV 推給按下 🔊 的客戶端；瀏覽器內建語音是後備。**硬性規則：配音從不現場複製聲音** — 只有*預先錄製並明確同意*的聲音設定檔（`voices.py`）才能綁定到會話說話者，未錄入者永遠使用內建音色。錄音同意檔與聲紋並存於 `~/.local/share/seconded/voices/`，永不聯網。
 
 （雙速即時通道、翻譯延遲預算、聲音設定檔 API 的完整說明見 [English](README.md)。）
 

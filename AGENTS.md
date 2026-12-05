@@ -78,7 +78,9 @@ SECONDED_TTS_BACKEND, SECONDED_TTS_URL, SECONDED_TTS_VOICE, SECONDED_LLM_URL,
 SECONDED_LLM_INSTALL, SECONDED_LLM_CTX, SECONDED_TOKEN, SECONDED_CACHE_DIR,
 TRANSLATE_TIMEOUT, TRANSLATE_MAX_TOKENS, TRANSLATE_MAX_CONCURRENCY,
 DIAR_BACKEND, MEETINGS_OUTPUT_DIR, …`; legacy `LM_STUDIO_*` aliases still
-read). Precedence: flag > env > default.
+read). Precedence: flag > env > default. Model downloads also honor upstream
+`HF_ENDPOINT` (mirror) + `HTTPS_PROXY`, and default `HF_HUB_DISABLE_XET=1`
+(Xet's extra CDN hosts hang firewalled downloads; set `0` to re-enable).
 
 ## Test entry points
 

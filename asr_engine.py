@@ -30,7 +30,8 @@ Select with env vars (or the matching CLI flags on server.py):
   ASR_BACKEND   qwen | faster-whisper          (default: qwen)
   ASR_MODEL     HF repo id or local model dir  (default: Qwen/Qwen3-ASR-1.7B)
   ASR_ALIGNER   qwen backend only: forced aligner for word timestamps
-  ASR_DEVICE    cpu (default) | cuda
+  ASR_DEVICE    cpu | cuda | mps — default "auto": MPS on Apple Silicon
+                (qwen backend), else CPU
 
 Both backends expose the same API:
   transcribe(audio, sr, language=None)                 -> (language, text)
@@ -370,7 +371,7 @@ class ASREngine:
 
     @model.setter
     def model(self, value):
-        # back-compat alias used by old code paths; ignored for new backends
+        # setter counterpart of the property above: assigning is never right
         if self._backend is None and value is not None:
             raise RuntimeError("set the backend via ASREngine(backend=...)")
 
@@ -420,7 +421,7 @@ class ASREngine:
         if device:
             self.device = device.lower()
 
-    # kept for back-compat with server call sites
+    # the shared ASR API (see module docstring); server + live lane call these
     def transcribe(self, audio, sr: int = 16000, language=None):
         if not self.loaded:
             raise RuntimeError("ASR model not loaded")

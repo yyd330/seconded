@@ -197,7 +197,6 @@ def translate(text: str, source: str = "auto", target: str = "en") -> "str | Non
     if not _sem.acquire(blocking=False):
         # never let live translation pile requests onto a busy local backend
         return None
-    global _send_reasoning_off
     try:
         messages = [
             {"role": "system", "content": _prompt(source, target)},
@@ -263,7 +262,6 @@ def chat_stream(messages, on_token, max_tokens: int = None,
 
     Raises RuntimeError on transport/HTTP errors (caller decides retries).
     """
-    global _send_reasoning_off
     url, model = chat_endpoint()
     base = {"model": model, "messages": messages, "stream": True,
             "max_tokens": max_tokens or TRANSLATE_MAX_TOKENS,

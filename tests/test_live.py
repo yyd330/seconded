@@ -86,6 +86,175 @@ def test_segmenter_forces_long_monologue():
     print("  OK")
 
 
+# ------------------------------------------------------------------ lanes
+
+def test_auto_kind_ladder():
+    print("Testing auto lane selection...")
+    orig = (live.sherpa_available, live.whisper_available)
+    try:
+        for sherpa, whisper, want in ((True, True, "hybrid"),
+                                      (True, False, "sherpa"),
+                                      (False, True, "whisper-live"),
+                                      (False, False, "off")):
+            live.sherpa_available = lambda s=sherpa: s
+            live.whisper_available = lambda w=whisper: w
+            assert live.auto_kind() == want, (sherpa, whisper)
+    finally:
+        live.sherpa_available, live.whisper_available = orig
+    print("  OK")
+
+
+class _DummyStream(live.LiveBackend):
+    name = "dummy-stream"
+    supports_partials = True
+
+    def __init__(self, text="streaming text"):
+        self.text, self.flushed = text, 0
+
+    def partial(self):
+        return self.text
+
+    def flush(self, segment):
+        self.flushed += 1
+        return self.text
+
+
+class _DummyCommit(live.LiveBackend):
+    name = "dummy-commit"
+
+    def __init__(self, text="strong committed text", fail=False):
+        self.text, self.fail, self.flushed = text, fail, 0
+
+    def flush(self, segment):
+        self.flushed += 1
+        if self.fail:
+            raise RuntimeError("commit lane down")
+        return self.text
+
+
+def test_hybrid_commits_from_strong_lane():
+    print("Testing hybrid lane (partials from stream, text from commits)...")
+    stream, commit = _DummyStream(), _DummyCommit()
+    hy = live.HybridLiveBackend(stream, commit)
+    assert hy.supports_partials
+    assert "partials" in hy.description and "commits" in hy.description
+
+    rec = Recorder()
+    pl = live.LivePipeline(hy, partial_every=0.0, on_partial=rec("partials"),
+                           on_utterance=rec("utterances"),
+                           on_status=rec("statuses"))
+    _feed_pattern(pl)                       # utterances of ~1.0 s of speech
+    utts = pl.stop()
+    assert len(utts) == 2, utts
+    assert all(u["text"] == "strong committed text" for u in utts), utts
+    assert commit.flushed == 2 and stream.flushed == 2
+    assert hy.stats["commit_upgrades"] == 2 and hy.stats["commit_fallbacks"] == 0
+    assert rec.partials, "streaming lane produced no partials"
+    print("  OK")
+
+
+def test_hybrid_short_clips_and_failures():
+    print("Testing hybrid short-clip guard + failure fallback...")
+    # a broken commit lane degrades to the streaming text, never to silence
+    stream, commit = _DummyStream(), _DummyCommit(fail=True)
+    rec = Recorder()
+    pl = live.LivePipeline(live.HybridLiveBackend(stream, commit),
+                           partial_every=0.0, on_partial=rec("partials"),
+                           on_utterance=rec("utterances"),
+                           on_status=rec("statuses"))
+    _feed_pattern(pl)
+    utts = pl.stop()
+    assert len(utts) == 2, utts
+    assert all(u["text"] == "streaming text" for u in utts), utts
+
+    # blips under min_commit_s stay on the streaming text (batch decoders
+    # hallucinate on <0.5 s clips — measured: whisper small says "you")
+    stream2, commit2 = _DummyStream(), _DummyCommit()
+    hy2 = live.HybridLiveBackend(stream2, commit2)
+    assert hy2.flush(np.zeros(int(0.4 * SR), np.float32)) == "streaming text"
+    assert commit2.flushed == 0
+    assert hy2.flush(np.zeros(int(3 * SR), np.float32)) == "strong committed text"
+    assert commit2.flushed == 1
+    print("  OK")
+
+
+def test_hybrid_partial_language_gate():
+    print("Testing hybrid partial gating (no noise partials off-language)...")
+    stream = _DummyStream()
+
+    class LangCommit(_DummyCommit):
+        def __init__(self, lang):
+            super().__init__()
+            self.language = lang
+
+    assert live.HybridLiveBackend(stream, LangCommit("es")).partial() == ""
+    assert live.HybridLiveBackend(stream, LangCommit("en")).partial() \
+        == "streaming text"
+    assert live.HybridLiveBackend(stream, _DummyCommit()).partial() \
+        == "streaming text"          # unknown language -> partials flow
+    print("  OK")
+
+
+def test_create_backend_registry():
+    print("Testing backend factory...")
+    assert live.create_backend("off") is None
+    assert isinstance(live.create_backend("fake"), live.ScriptedLiveBackend)
+    assert isinstance(live.create_backend("sherpa"), live.SherpaLiveBackend)
+    h = live.create_backend("hybrid")
+    assert isinstance(h, live.HybridLiveBackend)
+    assert isinstance(h.streaming, live.SherpaLiveBackend)
+    assert isinstance(h.commit, live.BatchLiveBackend)
+    assert h.commit.model == live.DEFAULT_COMMIT_MODEL
+    h2 = live.create_backend("hybrid", commit_model="Systran/faster-whisper-base")
+    assert h2.commit.model == "Systran/faster-whisper-base"
+    assert isinstance(live.create_backend("whisper-live"), live.BatchLiveBackend)
+    try:
+        live.create_backend("bogus")
+        raise AssertionError("unknown kind must raise")
+    except ValueError:
+        pass
+    print("  OK")
+
+
+def test_batch_live_backend_language_policy():
+    print("Testing live ASR language policy...")
+    b = live.BatchLiveBackend("faster-whisper", model="m")
+    assert not b.hard_pin and b._lang is None
+
+    class FakeEngine:
+        """Records the language hint per call; mimics whisper detection."""
+        def __init__(self, det="en", prob=0.9):
+            self.calls, self.det, self.prob = [], det, prob
+        def transcribe(self, audio, sr, language=None):
+            self.calls.append(language)
+            if language:      # explicit language -> whisper reports it pinned
+                return language, f"text[{language}]"
+            return self.det, "text"
+        def last_detection(self):
+            return (self.det, self.prob)
+
+    eng = FakeEngine(det="zh", prob=0.95)
+    b._engine = eng
+    b.flush(np.zeros(int(1.0 * SR), np.float32))     # short: hint None (unset)
+    b.flush(np.zeros(int(5.0 * SR), np.float32))     # long: detects zh, locks
+    assert b._lang == "zh", eng.calls
+    b.flush(np.zeros(int(1.0 * SR), np.float32))     # short: rides the lock
+    assert eng.calls == [None, None, "zh"], eng.calls
+    # weak detection on a long clip must not dethrone the confident one
+    eng2 = FakeEngine(det="de", prob=0.3)
+    b._engine = eng2
+    b.flush(np.zeros(int(5.0 * SR), np.float32))
+    assert b._lang == "zh", eng2.calls
+    assert eng2.calls[-1] is None                   # long clips still auto-detect
+
+    pinned = live.BatchLiveBackend("faster-whisper", model="m", language="es")
+    pinned._engine = FakeEngine()
+    pinned.flush(np.zeros(int(1.0 * SR), np.float32))
+    pinned.flush(np.zeros(int(5.0 * SR), np.float32))
+    assert pinned._engine.calls == ["es", "es"]     # LIVE_ASR_LANGUAGE wins
+    print("  OK")
+
+
 # ------------------------------------------------------------------ pipeline
 
 class Recorder:
@@ -227,8 +396,11 @@ def test_server_live_wiring():
     assert r.status_code == 200 and r.get_json()["enabled"] is False
 
     server.LIVE_BACKEND = "auto"
-    expected = "sherpa" if live.sherpa_available() else "off"
-    assert server._live_kind() == expected
+    expected = live.auto_kind()          # hybrid / whisper-live / sherpa / off
+    assert server._live_kind() == expected, expected
+    for explicit in ("hybrid", "whisper-live", "sherpa"):
+        server.LIVE_BACKEND = explicit
+        assert server._live_kind() == explicit
 
     # fake backend end-to-end through the server helpers
     server.LIVE_BACKEND = "fake"
@@ -250,7 +422,13 @@ def test_server_live_wiring():
 
 if __name__ == "__main__":
     for fn in [test_clean_text, test_segmenter_boundaries,
-               test_segmenter_forces_long_monologue, test_pipeline_events,
+               test_segmenter_forces_long_monologue, test_auto_kind_ladder,
+               test_hybrid_commits_from_strong_lane,
+               test_hybrid_short_clips_and_failures,
+               test_hybrid_partial_language_gate,
+               test_create_backend_registry,
+               test_batch_live_backend_language_policy,
+               test_pipeline_events,
                test_pipeline_flush_on_stop, test_pipeline_failure_cutoff,
                test_online_speaker_tracker,
                test_tracker_with_pipeline_labels_utterances,

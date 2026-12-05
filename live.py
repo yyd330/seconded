@@ -28,16 +28,32 @@ talking, and labeled with an online speaker tracker (per-utterance embedding
 the UI over SSE; the meeting's utterance log is written to utterances.jsonl.
 
 Backend registry (`create_backend`):
-  sherpa   sherpa-onnx streaming zipformer (tier live_asr slot; ~100 MB int8
-           ONNX, RTF ~0.05 on CPU) — real streaming partials.
+  hybrid   (default auto lane when both packages are installed) two-speed:
+           sherpa streaming zipformer paints the fast partials, while a
+           stronger multilingual batch model (faster-whisper slot) re-listens
+           to every finished utterance and produces the COMMITTED text that
+           the transcript, the live translation and the dubbing build on.
+           Committed quality is what actually matters — partials only scroll.
+  sherpa   sherpa-onnx streaming zipformer (tier live_asr partial slot;
+           ~100–200 MB int8 ONNX, RTF ~0.05 on CPU) — real streaming
+           partials; commits from the same streaming model (zh+en focused).
+  whisper  dedicated faster-whisper lane (no partials): per-utterance commits
+           with the live commit model when sherpa-onnx is missing; used by
+           `auto` so every install gets utterance-grade live text.
   fake     deterministic scripted backend for tests and UI demos; no models.
   qwen / faster-whisper
-           non-streaming fallback: no partials, commits per utterance by
-           transcribing the segmented audio with the configured backend.
+           reuse the server's shared final ASR engine per utterance (no
+           partials; shares the final pass's model load and its lock).
 
 Select with env vars (or CLI flags on server.py):
-  SECONDED_LIVE_BACKEND   off (default) | sherpa | fake | qwen | faster-whisper
-  LIVE_ASR_MODEL          sherpa model dir or HF repo id (default below)
+  SECONDED_LIVE_BACKEND   off | auto (default) | hybrid | sherpa | whisper |
+                          fake | qwen | faster-whisper
+  LIVE_ASR_MODEL          sherpa streaming model dir or HF repo id
+  LIVE_COMMIT_MODEL       faster-whisper model for committed live text
+                          (default below; tiers swap the size)
+  LIVE_ASR_LANGUAGE       hard-pin the live ASR language (default: adaptive —
+                          confident per-utterance detection with a stable
+                          fallback for short/weak clips)
 """
 import importlib.util
 import logging
@@ -53,10 +69,21 @@ log = logging.getLogger("live")
 
 SR = 16000
 
-#: default streaming model for the live slot (issue #1 audit: Apache-2.0)
+#: default streaming model for the live slot's partial lane (issue #1 audit:
+#: Apache-2.0; still the best small zh+en streaming transducer in the sherpa
+#: zoo — the committed text no longer depends on it, see LIVE_COMMIT_MODEL)
 DEFAULT_SHERPA_MODEL = ("csukuangfj/"
                         "sherpa-onnx-streaming-zipformer-bilingual-"
                         "zh-en-2023-02-20")
+
+#: default batch model for the live slot's COMMIT lane: multilingual (fixes
+#: non-zh/en meetings turning to noise), ~0.5–2 s per utterance on CPU
+#: (measured 2026-12-03), MIT-licensed CT2 conversion of Whisper; tiers swap
+#: the size (base / small / large-v3-turbo), same lane shape everywhere.
+DEFAULT_COMMIT_MODEL = "Systran/faster-whisper-small"
+
+#: faster-whisper aliases of the live batch lane
+WHISPER_KINDS = ("faster-whisper", "faster_whisper", "whisper")
 
 _CJK = r"\u3400-\u4dbf\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af"
 
@@ -260,6 +287,25 @@ def sherpa_available() -> bool:
     return importlib.util.find_spec("sherpa_onnx") is not None
 
 
+def whisper_available() -> bool:
+    return importlib.util.find_spec("faster_whisper") is not None
+
+
+def auto_kind() -> str:
+    """Best live lane this machine can run right now.
+
+    hybrid (streaming partials + strong committed text) when both packages
+    are present; a dedicated whisper batch lane (committed-grade text, no
+    partials) when only faster-whisper is; sherpa streaming alone when only
+    sherpa-onnx is; else "off" = the classic ~45 s block lane. Every tier
+    gets the same lane — tiers differ in commit-model size, not features."""
+    if sherpa_available():
+        return "hybrid" if whisper_available() else "sherpa"
+    if whisper_available():
+        return "whisper-live"
+    return "off"
+
+
 class SherpaLiveBackend(LiveBackend):
     """sherpa-onnx streaming zipformer (transducer). `model` is a local model
     directory or a Hugging Face repo id (downloaded once to ~/.cache/seconded
@@ -383,34 +429,152 @@ class SherpaLiveBackend(LiveBackend):
 
 
 class BatchLiveBackend(LiveBackend):
-    """Non-streaming fallback (qwen / faster-whisper): commits each segmented
-    utterance with a full transcribe call. No partials. When `engine` is the
-    server's shared ASREngine the final model is reused (one load)."""
+    """Non-streaming lane: commits each segmented utterance with a full
+    transcribe call. No partials. Two roles:
+
+    * dedicated live lane (`engine=None`, the hybrid commit lane / the
+      `whisper-live` kind): loads its own small live_mode ASREngine — its own
+      model + lock, so it never queues behind the final pass's pre-transcription;
+    * shared-engine fallback (`engine=` the server's ASREngine): reuses the
+      final model (one load) when the user explicitly asks for
+      `qwen`/`faster-whisper` live.
+
+    Whisper lanes run language detection freely on every clip long enough
+    to detect reliably (so code-switching meetings keep following the
+    speaker), and re-use the last confident detection as a language hint for
+    the short clips that would otherwise mis-detect — a wrong language means
+    wrong-script garbage straight into the translation lane. `LIVE_ASR_LANGUAGE`
+    (or `language=`) hard-pins and disables detection."""
 
     name = "batch"
     supports_partials = False
 
-    def __init__(self, backend: str = "qwen", model: str = None, engine=None):
+    def __init__(self, backend: str = "qwen", model: str = None, engine=None,
+                 language: str = None, detect_min_s: float = 2.5):
         self.backend_name = backend
         self.model = model
         self._engine = engine
+        language = (language or os.environ.get("LIVE_ASR_LANGUAGE")
+                    or "").strip().lower() or None
+        if language in ("auto", "none"):
+            language = None
+        self._lang = language                    # last confident detection
+        self.hard_pin = language is not None
+        self.detect_min_s = detect_min_s
 
     def load(self):
         if self._engine is None:
             from asr_engine import ASREngine
-            self._engine = ASREngine(backend=self.backend_name, model=self.model)
+            self._engine = ASREngine(backend=self.backend_name,
+                                     model=self.model, aligner="none",
+                                     live_mode=True)
         if not self._engine.loaded:
             self._engine.load_final()
 
     def flush(self, segment: np.ndarray) -> str:
-        _lang, text = self._engine.transcribe(segment, SR)
+        dur = len(segment) / SR if segment is not None else 0.0
+        whisper = self.backend_name in WHISPER_KINDS
+        if self.hard_pin:
+            hint = self._lang
+        elif whisper and dur < self.detect_min_s:
+            hint = self._lang    # steady short clips; long ones self-detect
+        else:
+            hint = None
+        _lang, text = self._engine.transcribe(segment, SR, language=hint)
+        if whisper and not self.hard_pin and hint is None:
+            det, prob = self._engine.last_detection()
+            if det and prob >= 0.6 and det != self._lang:
+                log.info("live ASR language: %s -> %s (p=%.2f)",
+                         self._lang or "?", det, prob)
+                self._lang = det
         return clean_text(text)
+
+    @property
+    def language(self):
+        """The live lane's current language (last confident whisper
+        detection, or the hard pin); None while unknown / non-whisper lanes."""
+        return self._lang
 
     @property
     def description(self) -> str:
         eng = self._engine
         return (eng.description if eng is not None
                 else f"{self.model or self.backend_name} via {self.backend_name}")
+
+
+class HybridLiveBackend(LiveBackend):
+    """Two-speed live lane (the default with everything installed): the
+    streaming model paints word-by-word partials while people talk; the
+    moment the segmenter closes an utterance, a stronger batch model
+    re-listens to that utterance and its text is what gets committed —
+    into the utterance log, the live translation and the dubbing.
+
+    Blips below `min_commit_s` keep the streaming text: batch decoders
+    hallucinate on <0.5 s clips (measured: small answers noise with "you").
+    A failing commit lane degrades to the streaming text, never to silence."""
+
+    name = "hybrid"
+    supports_partials = True
+
+    def __init__(self, streaming: LiveBackend, commit: LiveBackend,
+                 min_commit_s: float = 0.7, stream_langs=("zh", "en")):
+        self.streaming = streaming
+        self.commit = commit
+        self.min_samples = int(min_commit_s * SR)
+        # what the (bilingual zh+en) streaming partial lane can render at all
+        self.stream_langs = tuple(stream_langs)
+        self.stats = {"commit_fallbacks": 0, "commit_upgrades": 0}
+
+    def load(self):
+        self.streaming.load()
+        t0 = time.time()
+        self.commit.load()
+        log.info("live commit lane ready in %.1fs (%s)",
+                 time.time() - t0, self.commit.description)
+
+    def accept(self, pcm: np.ndarray):
+        self.streaming.accept(pcm)
+
+    def partial(self) -> str:
+        lang = getattr(self.commit, "language", None)
+        if lang and self.stream_langs and lang not in self.stream_langs:
+            # a Spanish meeting through a zh+en streamer is scrolling noise,
+            # not subtitles: the committed (whisper) line arrives in ~1 s
+            # and carries the real text
+            return ""
+        return self.streaming.partial()
+
+    def flush(self, segment: np.ndarray) -> str:
+        streamed = self.streaming.flush(segment)
+        if segment is None or len(segment) < self.min_samples:
+            return streamed
+        try:
+            strong = self.commit.flush(segment)
+        except Exception:
+            self.stats["commit_fallbacks"] += 1
+            log.warning("live commit lane failed; keeping streaming text",
+                        exc_info=True)
+            return streamed
+        if strong:
+            self.stats["commit_upgrades"] += 1
+            return strong
+        return streamed
+
+    def close(self):
+        for b in (self.streaming, self.commit):
+            try:
+                b.close()
+            except Exception:
+                log.debug("backend close failed", exc_info=True)
+
+    @property
+    def language(self):
+        return getattr(self.commit, "language", None)
+
+    @property
+    def description(self) -> str:
+        return (f"partials: {self.streaming.description}"
+                f" · commits: {self.commit.description}")
 
 
 def available(kind: str) -> bool:
@@ -422,10 +586,15 @@ def available(kind: str) -> bool:
         return True
     if kind == "sherpa":
         return sherpa_available()
-    return kind in ("qwen", "faster-whisper", "faster_whisper", "whisper")
+    if kind == "whisper-live":
+        return whisper_available()
+    if kind == "hybrid":
+        return sherpa_available() and whisper_available()
+    return kind in ("qwen",) + WHISPER_KINDS
 
 
-def create_backend(kind: str, model: str = None, engine=None) -> "LiveBackend | None":
+def create_backend(kind: str, model: str = None, engine=None,
+                   commit_model: str = None) -> "LiveBackend | None":
     kind = (kind or "").lower()
     if kind in ("", "off", "none"):
         return None
@@ -433,10 +602,19 @@ def create_backend(kind: str, model: str = None, engine=None) -> "LiveBackend | 
         return ScriptedLiveBackend()
     if kind == "sherpa":
         return SherpaLiveBackend(model=model)
+    if kind == "hybrid":
+        return HybridLiveBackend(
+            SherpaLiveBackend(model=model),
+            BatchLiveBackend("faster-whisper",
+                             commit_model or DEFAULT_COMMIT_MODEL))
+    if kind == "whisper-live":
+        return BatchLiveBackend("faster-whisper",
+                                commit_model or DEFAULT_COMMIT_MODEL)
     if available(kind):
         return BatchLiveBackend(backend=kind, model=model, engine=engine)
     raise ValueError(f"unknown live ASR backend {kind!r} "
-                     "(off | sherpa | fake | qwen | faster-whisper)")
+                     "(off | auto | hybrid | sherpa | whisper-live | fake | "
+                     "qwen | faster-whisper)")
 
 
 # ------------------------------------------------------------------ speakers
@@ -662,6 +840,7 @@ class LivePipeline:
     def snapshot(self) -> dict:
         with self._ustop:
             return {"backend": self.backend.description,
+                    "language": getattr(self.backend, "language", None),
                     "utterances": len(self.utterances),
                     "speakers": (self.tracker.speaker_count
                                  if self.tracker else 0),

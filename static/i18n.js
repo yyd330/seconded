@@ -662,6 +662,9 @@ THE SOFTWARE.
   // server-pushed status messages → translated (first match wins; $1 = captured tail)
   const STATUS_PATTERNS = [
     [/^cancelled — nothing was saved$/, { en: "cancelled — nothing was saved", zh: "已取消 — 未保存任何内容", "zh-TW": "已取消 — 未儲存任何內容", es: "cancelado — no se guardó nada" }],
+    [/^local LLM setup — (.*)$/, { en: "local LLM setup — $1", zh: "正在准备本地 LLM — $1", "zh-TW": "正在準備本機 LLM — $1", es: "configurando el LLM local — $1" }],
+    [/^LLM ready — (.*)$/, { en: "LLM ready — $1", zh: "本地 LLM 就绪 — $1", "zh-TW": "本機 LLM 已就緒 — $1", es: "LLM local listo — $1" }],
+    [/^LLM setup failed: (.*)$/, { en: "LLM setup failed: $1", zh: "本地 LLM 设置失败：$1", "zh-TW": "本機 LLM 設定失敗：$1", es: "error al configurar el LLM local: $1" }],
     [/^loading ASR \((.*)\)…$/, { en: "loading ASR ($1)…", zh: "正在加载语音识别模型（$1）…", "zh-TW": "正在載入語音辨識模型（$1）…", es: "cargando ASR ($1)…" }],
     [/^failed to load final ASR: (.*)$/, { en: "failed to load final ASR: $1", zh: "加载最终语音识别模型失败：$1", "zh-TW": "載入最終語音辨識模型失敗：$1", es: "no se pudo cargar el ASR final: $1" }],
     [/^finishing transcription…$/, { en: "finishing transcription…", zh: "正在完成转写…", "zh-TW": "正在完成轉錄…", es: "terminando la transcripción…" }],

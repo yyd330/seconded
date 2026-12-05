@@ -95,13 +95,17 @@ LIVE_MODE = "final"
 # same pass; the post-meeting wait shrinks to tail + diarization + summary).
 INCREMENTAL = True
 DIAR_BACKEND = os.environ.get("DIAR_BACKEND", "ecapa")  # ecapa | resemblyzer
-# Streaming live pipeline (issue #2): auto (default) | off | sherpa | fake |
-# qwen | faster-whisper. "auto" = sherpa streaming when sherpa-onnx is
-# installed (real-time subtitles + per-utterance translation), otherwise the
-# classic block-based lane. Overridable with --live-backend / env
-# SECONDED_LIVE_BACKEND + LIVE_ASR_MODEL.
+# Streaming live pipeline (issue #2): auto (default) | off | hybrid | sherpa |
+# whisper-live | fake | qwen | faster-whisper. "auto" picks the best lane this
+# machine can run (live.auto_kind): hybrid — streaming partials + committed
+# text from the live commit model — when both packages are installed, else a
+# dedicated whisper batch lane, else sherpa streaming, else the classic
+# block-based lane. Overridable with --live-backend / env
+# SECONDED_LIVE_BACKEND + LIVE_ASR_MODEL + LIVE_COMMIT_MODEL.
 LIVE_BACKEND = (os.environ.get("SECONDED_LIVE_BACKEND") or "auto").lower()
 LIVE_ASR_MODEL = os.environ.get("LIVE_ASR_MODEL") or None
+LIVE_COMMIT_MODEL = (os.environ.get("LIVE_COMMIT_MODEL")
+                     or livemod.DEFAULT_COMMIT_MODEL)
 # Server-side TTS for translated speech (issue #3): auto (default) | off |
 # sherpa | http | fake. "auto" = sherpa-onnx with the zh+en Kokoro int8 model
 # (one-time download on first use); audio is still only produced while a
@@ -251,6 +255,9 @@ class Session:
         # streaming translator (issue #3) consuming live utterances; tts_enabled
         # gates server-side dubbing audio for this session
         self.translator = None
+        # groups the pipeline's micro-utterances into sentence units before
+        # the translator (live-quality review); stopped with the translator
+        self.utt_group = None
         self.tts_enabled = False
         # session speaker id -> enrolled voice profile sid (issue #4)
         self.speaker_voices = {}
@@ -293,11 +300,7 @@ def _reuse_session():
             session.live.stop(flush=False)
         except Exception:
             log.debug("live pipeline stop failed", exc_info=True)
-    if session.translator is not None:
-        try:
-            session.translator.stop()
-        except Exception:
-            log.debug("translator stop failed", exc_info=True)
+    _stop_translation_lane(timeout=10)
     for _p in _TTS_FILES.values():        # unlink the dub clips, not just the index
         try:
             os.remove(_p)
@@ -420,13 +423,14 @@ def _restart_translation():
 
 
 def _live_kind() -> str:
-    """Resolve the live ASR backend flag: off | auto→sherpa-if-installed |
-    explicit name. See live.create_backend for the registry."""
+    """Resolve the live ASR backend flag: off | auto→best lane available
+    (hybrid > whisper-live > sherpa) | explicit name. See live.create_backend
+    for the registry."""
     kind = LIVE_BACKEND
     if kind in ("", "off", "none"):
         return "off"
     if kind == "auto":
-        return "sherpa" if livemod.sherpa_available() else "off"
+        return livemod.auto_kind()
     return kind
 
 
@@ -440,9 +444,9 @@ def _on_live_utterance(utt: dict):
             # runs on the pipeline thread, right after this utterance's
             # embedding was computed -> safe to grab it here
             _match_speaker_voice(utt.get("speaker"), pl.tracker.last_embedding)
-    tr = session.translator
-    if tr is not None:
-        tr.feed(utt)           # streaming translation lane (issue #3)
+    grp = session.utt_group
+    if grp is not None:
+        grp.feed(utt)        # sentence-shaped units -> streaming translation
 
 
 def _start_live_pipeline():
@@ -454,7 +458,8 @@ def _start_live_pipeline():
         return None
     batch = kind in ("qwen", "faster-whisper", "faster_whisper", "whisper")
     backend = livemod.create_backend(
-        kind, model=LIVE_ASR_MODEL, engine=engine if batch else None)
+        kind, model=LIVE_ASR_MODEL, engine=engine if batch else None,
+        commit_model=LIVE_COMMIT_MODEL)
     backend.load()
     tracker = None
     try:
@@ -647,12 +652,37 @@ def _on_live_translation(utt: dict, text: str, sentences: list):
         "speaker": utt.get("speaker", -1), "target": cfg.get("target")})
 
 
+def _stop_translation_lane(timeout: float = 10.0):
+    """Release the pending utterance group and stop the streaming translator
+    (session teardown, translation off). Order matters: the grouper releases
+    its last sentence INTO the translator before it stops."""
+    with session.lock:
+        grp, tr = session.utt_group, session.translator
+        session.utt_group = session.translator = None
+    if grp is not None:
+        try:
+            grp.stop()
+        except Exception:
+            log.debug("utterance grouper stop failed", exc_info=True)
+    if tr is not None:
+        try:
+            tr.stop(timeout=timeout)
+        except Exception:
+            log.debug("translator stop failed", exc_info=True)
+
+
 def _on_translator_status(msg: str):
     if msg == "errors":
         cfg = session.trans_config or {}
         with session.lock:
             session.trans_config = None
-        session.translator = None      # worker thread already exited itself
+            grp, session.translator = session.utt_group, None
+            session.utt_group = None      # translator died; only the grouper
+        if grp is not None:               # needs releasing (its sink is dead)
+            try:
+                grp.stop()
+            except Exception:
+                log.debug("utterance grouper stop failed", exc_info=True)
         sse_broadcast("translation_off", {"reason": "errors",
                                           "target": cfg.get("target")})
     else:
@@ -671,13 +701,17 @@ def _ensure_live_translator():
             return
         cfg = dict(session.trans_config)
         try:
-            session.translator = _translator_mod.StreamingTranslator(
+            tr = _translator_mod.StreamingTranslator(
                 source=cfg.get("source", "auto"), target=cfg["target"],
                 on_result=_on_live_translation, on_sentence=_on_live_sentence,
                 on_status=_on_translator_status)
         except ValueError as e:
             sse_broadcast("status", {"msg": f"live translation unavailable: {e}"})
             return
+        # micro-utterances -> sentence units -> translator (translation and
+        # dubbing never see dangling fragments any more)
+        session.translator = tr
+        session.utt_group = _translator_mod.UtteranceGrouper(sink=tr.feed)
         log.info("streaming translator on: %s -> %s", cfg.get("source", "auto"),
                  cfg.get("target"))
     sse_broadcast("status", {"msg": "live translation: streaming per utterance"})
@@ -1207,9 +1241,7 @@ def api_state():
     streaming = live_now is not None
     if not streaming:
         # idle view: what WOULD a new session use?
-        streaming = (LIVE_BACKEND not in ("", "off", "none")) and (
-            LIVE_BACKEND not in ("auto", "sherpa")
-            or livemod.sherpa_available())
+        streaming = _live_kind() != "off"
     return jsonify({"status": session.status, "duration": round(dur, 1),
                     "speakers": session.meta.get("Speakers", 0),
                     "template": tpl, "length": ln, "summary_lang": sl,
@@ -1430,9 +1462,7 @@ def api_translate():
     if not data.get("enabled"):
         with session.lock:
             session.trans_config = None
-            tr, session.translator = session.translator, None
-        if tr is not None:
-            tr.stop(timeout=3)      # request thread: joining is fine here
+        _stop_translation_lane(timeout=3)   # request thread: joining is fine
         return jsonify({"ok": True, "enabled": False})
     target = data.get("target")
     if target not in _translate_mod.TARGET_LANGUAGES:
@@ -2217,7 +2247,7 @@ def _apply_tier(args):
     """Resolve --tier against the bundle registry (issue #1) and apply the
     slots whose backend is already wired; 'off' keeps today's per-flag
     behavior. Pending slots are only announced, never silently swapped."""
-    global ACTIVE_TIER, LIVE_BACKEND
+    global ACTIVE_TIER, LIVE_BACKEND, LIVE_COMMIT_MODEL
     hw = tiers.detect_hardware()
     suggested = tiers.auto_tier(hw)
     mem = "?" if hw["mem_gb"] is None else hw["mem_gb"]
@@ -2243,14 +2273,20 @@ def _apply_tier(args):
         log.info("llm slot: bundled weights pending — using configured "
                  "endpoint %s (%s)", _summarize_mod.LMSTUDIO_URL, _summarize_mod.MODEL)
     la = b["slots"]["live_asr"]
-    if LIVE_BACKEND == "off" and la["ready"] and la.get("backend") == "sherpa-onnx":
-        if livemod.sherpa_available():
-            LIVE_BACKEND = "sherpa"
-            log.info("live ASR enabled by tier: %s (override: --live-backend)",
-                     la["id"])
-        else:
-            log.info("tier live ASR needs the sherpa-onnx package "
-                     "(pip install sherpa-onnx) — live streaming left off")
+    commit = la.get("commit")
+    if (la["ready"] and commit and not getattr(args, "live_commit_model", None)
+            and not os.environ.get("LIVE_COMMIT_MODEL")):
+        LIVE_COMMIT_MODEL = commit["id"]
+        log.info("live commit ASR model from tier: %s (~%s MB)",
+                 commit["id"], commit.get("approx_mb") or "?")
+    if LIVE_BACKEND == "off" and la["ready"] and livemod.auto_kind() != "off":
+        LIVE_BACKEND = "auto"
+        log.info("live ASR enabled by tier: lane %s (override: --live-backend)",
+                 livemod.auto_kind())
+    elif la["ready"] and LIVE_BACKEND in ("", "auto", "none"):
+        log.info("live ASR: %s partials + %s commits (override: "
+                 "--live-backend / --live-commit-model)", la["id"],
+                 LIVE_COMMIT_MODEL)
 
 
 if __name__ == "__main__":
@@ -2291,18 +2327,31 @@ if __name__ == "__main__":
                          "detected hardware; off = today's per-flag defaults (default). "
                          "Env: SECONDED_TIER.")
     ap.add_argument("--live-backend",
-                    choices=["off", "auto", "sherpa", "fake", "qwen", "faster-whisper"],
+                    choices=["off", "auto", "hybrid", "sherpa", "whisper-live",
+                             "fake", "qwen", "faster-whisper"],
                     default=os.environ.get("SECONDED_LIVE_BACKEND", "auto"),
-                    help="streaming live ASR (issue #2): auto (default) = sherpa "
-                         "streaming when sherpa-onnx is installed, else the "
-                         "classic block lane; fake = scripted no-model demo "
-                         "backend; qwen/faster-whisper = non-streaming "
-                         "fallback. off forces the classic block-based "
-                         "subtitles. Env: SECONDED_LIVE_BACKEND.")
+                    help="live ASR lane (issue #2): auto (default) = best "
+                         "available — hybrid (sherpa streaming partials + "
+                         "committed text from --live-commit-model) when both "
+                         "packages are installed, else whisper-live (dedicated "
+                         "batch lane, no partials), else sherpa; hybrid forces "
+                         "the two-speed lane; sherpa = streaming model commits "
+                         "itself; whisper-live = dedicated faster-whisper "
+                         "utterance commits; fake = scripted no-model demo; "
+                         "qwen/faster-whisper reuse the final ASR engine per "
+                         "utterance. off = classic block-based subtitles. "
+                         "Env: SECONDED_LIVE_BACKEND.")
     ap.add_argument("--live-model", default=os.environ.get("LIVE_ASR_MODEL"),
-                    help="live ASR model: local sherpa model dir or HF repo id "
-                         "(default: streaming zipformer bilingual zh-en; "
-                         "env LIVE_ASR_MODEL)")
+                    help="live streaming (partial) model: local sherpa model "
+                         "dir or HF repo id (default: streaming zipformer "
+                         "bilingual zh-en; env LIVE_ASR_MODEL)")
+    ap.add_argument("--live-commit-model",
+                    default=os.environ.get("LIVE_COMMIT_MODEL"),
+                    help="faster-whisper model for the committed live text "
+                         "(the text translation/dubbing build on): HF repo id "
+                         "or local CT2 dir — bigger = more accurate but "
+                         "slower (default: Systran/faster-whisper-small; tiers "
+                         "swap the size; env LIVE_COMMIT_MODEL)")
     ap.add_argument("--tts-backend",
                     choices=["off", "auto", "sherpa", "http", "fake"],
                     default=os.environ.get("SECONDED_TTS_BACKEND", "auto"),
@@ -2340,6 +2389,8 @@ if __name__ == "__main__":
     DIAR_BACKEND = args.diar_backend  # noqa: PLW0603 — module-level main block
     LIVE_BACKEND = args.live_backend  # noqa: PLW0603
     LIVE_ASR_MODEL = args.live_model  # noqa: PLW0603
+    LIVE_COMMIT_MODEL = (args.live_commit_model
+                         or livemod.DEFAULT_COMMIT_MODEL)  # noqa: PLW0603
     TTS_BACKEND = args.tts_backend    # noqa: PLW0603
     TTS_MODEL = args.tts_model        # noqa: PLW0603
     TTS_URL = args.tts_url            # noqa: PLW0603
@@ -2356,6 +2407,16 @@ if __name__ == "__main__":
             except Exception as e:
                 log.error("resident llama-server (--llm-launch) failed: %s", e)
         threading.Thread(target=_bring_up_llm, daemon=True).start()
+
+    # SIGTERM (seconded stop, kill) must still run the atexit hooks that
+    # terminate our resident llama-server child — plain SIGTERM would orphan it
+    def _term(signum, frame):
+        raise SystemExit(0)
+    for _sig in ("SIGTERM", "SIGHUP") if hasattr(signal, "SIGHUP") else ("SIGTERM",):
+        try:
+            signal.signal(getattr(signal, _sig), _term)
+        except (ValueError, AttributeError, OSError):
+            pass    # non-main thread / platform without SIGHUP
 
     if args.auth_token:
         AUTH_TOKEN = args.auth_token  # noqa: PLW0603 — module-level main block
@@ -2376,6 +2437,11 @@ if __name__ == "__main__":
     _summarize_mod.configure(url=args.summary_url, model=args.summary_model)
     _apply_tier(args)
     log.info("ASR: %s", engine.description)
+    _lane = _live_kind()
+    log.info("Live ASR lane: %s%s", _lane,
+             f" (committed text: {LIVE_COMMIT_MODEL})"
+             if _lane in ("hybrid", "whisper-live") else
+             "" if _lane != "off" else " (off — classic block subtitles)")
     log.info("Summary: %s @ %s", _summarize_mod.MODEL, _summarize_mod.LMSTUDIO_URL)
     log.info("Translation slot: %s", " @ ".join(
         reversed(_translate_mod.chat_endpoint())))

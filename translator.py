@@ -48,11 +48,125 @@ import threading
 import time
 from collections import deque
 
+from asr_engine import join_text
+
 log = logging.getLogger("translator")
 
 _BREAKS = ".!?…。！？"
 _MIN_SENT = 2          # "Oh." stays one sentence; stray "I" gets merged back
 _HICKUP_CHARS = 160    # long un-punctuated run: cut at a word to unblock TTS
+_CLOSE_CHARS = "\"'”’）)]} \t"
+
+
+def ends_sentence(text: str) -> bool:
+    """True when the utterance closes like a sentence (ignoring trailing
+    quotes/brackets). Drives the UtteranceGrouper: complete sentences go to
+    the translator immediately, fragments wait for their neighbours."""
+    text = text.rstrip()
+    while text and text[-1] in _CLOSE_CHARS:
+        text = text[:-1].rstrip()
+    return bool(text) and text[-1] in _BREAKS
+
+
+class UtteranceGrouper:
+    """Coalesces the live pipeline's micro-utterances into sentence-shaped
+    units before they reach the translator (live-quality review, 2026-12-03):
+    the VAD commits at every ~0.5 s pause, but "so the thing with the" →
+    translated → dubbed alone is how live dubbing ends up talking nonsense.
+    Whole sentences translate better, faster (fewer LLM round-trips) and
+    sound far better spoken.
+
+    feed(utt) merges into a pending group; the group is released when it
+    ends in terminal punctuation, reaches max_chars, meets a different
+    speaker, or goes quiet for max_gap seconds. stop() releases whatever is
+    pending (end of meeting must not swallow the last sentence). sink(utt)
+    receives one combined utterance dict (start/speaker of the first one)."""
+
+    def __init__(self, sink, max_gap: float = 1.0, max_chars: int = 160):
+        self.sink = sink
+        self.max_gap = max_gap
+        self.max_chars = max_chars
+        self.released = 0          # groups emitted
+        self.coalesced = 0         # utterances merged into those groups
+        self._buf = []
+        self._lock = threading.Lock()
+        self._timer = None
+        self._stopped = threading.Event()
+
+    # -- producer side (pipeline thread) ------------------------------------
+    def feed(self, utt: dict):
+        if self._stopped.is_set() or not (utt.get("text") or "").strip():
+            return
+        out = None
+        with self._lock:
+            if self._buf:
+                prev = self._buf[-1].get("speaker", -1)
+                spk = utt.get("speaker", -1)
+                if prev >= 0 and spk >= 0 and prev != spk:
+                    out = self._release_locked()   # turn change: cut here
+            self._buf.append(dict(utt))
+            joined = self._text_locked()
+            if ends_sentence(joined) or len(joined) >= self.max_chars:
+                out = self._release_locked()
+            else:
+                self._arm_locked()
+        if out:
+            self.sink(out)
+
+    def stop(self):
+        """Release the pending group (once) and refuse further feeding."""
+        if self._stopped.is_set():
+            return
+        self._stopped.set()
+        with self._lock:
+            out = self._release_locked()
+        if out:
+            self.sink(out)
+
+    # -- internals ----------------------------------------------------------
+    def _text_locked(self) -> str:
+        return self._join(self._buf)
+
+    def _arm_locked(self):
+        if self._timer is not None:
+            self._timer.cancel()
+        self._timer = threading.Timer(self.max_gap, self._on_timer)
+        self._timer.daemon = True
+        self._timer.start()
+
+    def _on_timer(self):
+        if self._stopped.is_set():
+            return
+        out = None
+        with self._lock:
+            if self._buf:
+                out = self._release_locked()
+        if out:
+            self.sink(out)
+
+    def _release_locked(self):
+        if self._timer is not None:
+            self._timer.cancel()
+            self._timer = None
+        if not self._buf:
+            return None
+        group, self._buf = self._buf, []
+        first = group[0]
+        out = {"start": first.get("start"), "end": group[-1].get("end"),
+               "speaker": first.get("speaker", -1),
+               "text": self._join(group)}
+        if len(group) > 1:
+            out["grouped"] = len(group)
+        self.released += 1
+        self.coalesced += len(group) - 1
+        return out
+
+    @staticmethod
+    def _join(group):
+        text = ""
+        for u in group:
+            text = join_text(text, u["text"].strip())
+        return text
 
 
 class SentenceSplitter:
@@ -147,11 +261,14 @@ class StreamingTranslator:
                     else f"The input language is {self.source}.")
         return (
             "You are a professional simultaneous interpreter rendering a live "
-            f"meeting utterance by utterance. {src_rule}\n"
+            f"meeting transcript chunk by chunk. {src_rule}\n"
             f"Translate into {tgt}.\n"
             "Rules:\n"
             "- Output ONLY the translation: no quotes, prefixes, or notes.\n"
             "- Keep proper nouns, product names, technical terms and numbers.\n"
+            "- The input comes from live speech recognition: it may contain "
+            "the occasional recognition error — read it as spoken language, "
+            "but never add, continue, or polish what the speaker did not say.\n"
             "- Your output will be SPOKEN ALOUD soon after: prefer short, "
             "plain sentences; never explain or comment.\n"
             "- If the input is meaningless noise or already entirely in the "

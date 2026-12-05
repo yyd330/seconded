@@ -36,6 +36,9 @@ Both backends expose the same API:
   transcribe(audio, sr, language=None)                 -> (language, text)
   transcribe_with_timestamps(audio, sr, language=None) -> (language, text, items)
     items: objects with .start_time / .end_time / .text in global seconds.
+  ASREngine(live_mode=True) marks a low-latency lane instance (greedy decode,
+    no VAD/timestamps); .last_detection() then reports the last auto-detected
+    language + its confidence so callers can keep short clips language-stable.
 
 Qwen long-audio note: Qwen3-ASR degrades (garbage output) when a single input
 exceeds ~70 s, so the qwen backend splits audio into <= SAFE_CHUNK_SEC pieces
@@ -44,6 +47,7 @@ faster-whisper handles long audio natively (no splitting needed).
 """
 import logging
 import os
+import sys
 import threading
 import time
 from types import SimpleNamespace
@@ -82,13 +86,22 @@ SAFE_CHUNK_SEC = 45
 
 
 class BaseASRBackend:
-    """Interface both backends implement."""
+    """Interface both backends implement.
 
-    def __init__(self, model: str, device: str = "cpu", aligner: str = None):
+    `live_mode` marks a low-latency instance used by the live lane: utterance
+    sized clips, greedy decoding, no internal VAD/timestamps — and the last
+    detected language stays readable via last_language/last_language_probability
+    so the caller can keep short clips on a stable language (see live.py)."""
+
+    def __init__(self, model: str, device: str = "cpu", aligner: str = None,
+                 live_mode: bool = False):
         self.model_id = model
         self.device = device
         self.aligner_id = aligner
+        self.live_mode = live_mode
         self.model = None
+        self.last_language = None
+        self.last_language_probability = 0.0
 
     def load(self):
         raise NotImplementedError
@@ -207,9 +220,34 @@ class FasterWhisperBackend(BaseASRBackend):
         t0 = time.time()
         log.info("loading faster-whisper model %s on %s ...",
                  self.model_id, self.device)
-        self.model = WhisperModel(self.model_id, device=self.device,
-                                  compute_type="auto")
+        # compute type per device: MPS wants float16; on CPU, CT2's "auto"
+        # picks int8 — which is *slower* than plain float on ARM64 (measured
+        # 2x on Apple Silicon), while x86 AVX/AMX int8 stays the fast path.
+        candidates = [(self.device, self._compute_type(self.device))]
+        if self.device == "mps":
+            # CT2's MPS backend is still labelled experimental: if this
+            # model/binary combo cannot run there, never sink the live lane.
+            candidates.append(("cpu", self._compute_type("cpu")))
+        err = None
+        for device, compute_type in candidates:
+            try:
+                self.model = WhisperModel(self.model_id, device=device,
+                                          compute_type=compute_type)
+                self.device = device
+                break
+            except Exception as e:          # noqa: BLE001 — retry next candidate
+                err = e
+                log.warning("faster-whisper on %s/%s failed (%s)",
+                            device, compute_type, e)
+        if self.model is None:
+            raise err
         log.info("ASR ready in %.1fs", time.time() - t0)
+
+    @staticmethod
+    def _compute_type(device: str) -> str:
+        if device == "mps":
+            return "float16"
+        return "default" if sys.platform == "darwin" else "auto"
 
     def _segments(self, audio, sr, language):
         if sr != 16000:
@@ -217,9 +255,19 @@ class FasterWhisperBackend(BaseASRBackend):
             import numpy as np
             audio = librosa.resample(np.asarray(audio, dtype="float32"),
                                      orig_sr=sr, target_sr=16000)
-        seg_iter, info = self.model.transcribe(
-            audio, language=language or None, word_timestamps=True,
-            vad_filter=True)
+        if self.live_mode:
+            # per-utterance clips from the live segmenter: greedy decode, the
+            # VAD already ran upstream, timestamps are nobody's business at
+            # ~1 s commit latency (word timestamps roughly double the decode)
+            kwargs = dict(word_timestamps=False, vad_filter=False,
+                          beam_size=1, temperature=0.0)
+        else:
+            kwargs = dict(word_timestamps=True, vad_filter=True)
+        seg_iter, info = self.model.transcribe(audio, language=language or None,
+                                               **kwargs)
+        self.last_language = (info.language or None) if info is not None else None
+        self.last_language_probability = float(
+            getattr(info, "language_probability", 0.0) or 0.0)
         return seg_iter, (info.language or "")
 
     @staticmethod
@@ -264,12 +312,17 @@ BACKENDS = {
 }
 
 
-def auto_device(backend_name: str) -> str:
+def auto_device(backend_name: str, live_mode: bool = False) -> str:
     """Resolve the default execution device: the Apple Silicon GPU (MPS) for
     the torch/qwen backend when present — measured ~6x faster than CPU on an
     M2 Pro with identical output — otherwise CPU. CUDA stays opt-in via
     --asr-device (its device_map semantics differ); faster-whisper/CT2 has
-    its own device handling, so it keeps the plain default."""
+    its own device handling, so it keeps the plain default.
+
+    Exception: the LIVE faster-whisper lane defaults to CT2's MPS backend on
+    Apple Silicon (measured 2026-12-03: whisper large-v3-turbo 2.4 s/clip on
+    MPS vs 9.7 s on this machine's CPU — CT2's int8 path is slower than
+    float32 on ARM64, so the CPU default there is plain float)."""
     if backend_name == "qwen":
         try:
             import torch
@@ -277,6 +330,9 @@ def auto_device(backend_name: str) -> str:
                 return "mps"
         except Exception:
             pass                       # torch missing/old -> cpu fallback
+    elif live_mode and backend_name in ("faster-whisper", "faster_whisper",
+                                        "whisper") and sys.platform == "darwin":
+        return "mps"
     return "cpu"
 
 
@@ -288,8 +344,10 @@ class ASREngine:
     """
 
     def __init__(self, backend: str = None, model: str = None,
-                 aligner: str = None, device: str = None):
+                 aligner: str = None, device: str = None,
+                 live_mode: bool = False):
         self._lock = threading.Lock()  # one transcription at a time
+        self.live_mode = bool(live_mode)
         self.backend_name = (backend or os.environ.get("ASR_BACKEND")
                              or DEFAULT_BACKEND).lower()
         if self.backend_name not in BACKENDS:
@@ -302,7 +360,7 @@ class ASREngine:
         if self.aligner_id == "none":
             self.aligner_id = None
         self.device = (device or os.environ.get("ASR_DEVICE")
-                       or auto_device(self.backend_name)).lower()
+                       or auto_device(self.backend_name, self.live_mode)).lower()
         self._backend = None  # constructed on first load
 
     @property
@@ -332,9 +390,19 @@ class ASREngine:
             if self._backend is None:
                 cls = BACKENDS[self.backend_name]
                 self._backend = cls(self.model_id, device=self.device,
-                                    aligner=self.aligner_id)
+                                    aligner=self.aligner_id,
+                                    live_mode=self.live_mode)
             if self._backend.model is None:
                 self._backend.load()
+
+    def last_detection(self):
+        """(language, probability) of the last transcribe() on a backend that
+        detects language itself (faster-whisper); ('', 0.0) otherwise."""
+        b = self._backend
+        if b is None:
+            return "", 0.0
+        return (getattr(b, "last_language", None) or "",
+                float(getattr(b, "last_language_probability", 0.0) or 0.0))
 
     def configure(self, backend=None, model=None, aligner=None, device=None):
         """Override selection before first load (used by server CLI flags)."""

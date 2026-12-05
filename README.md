@@ -32,9 +32,11 @@ checkbox action items — and regenerate with another template anytime, no re-tr
 - **ASR (pluggable):** default **Qwen3-ASR 1.7B** on CPU (~5 GB RAM, multilingual,
   word timestamps via ForcedAligner) — never fights your GPU. Alternative backend:
   **faster-whisper** (any Whisper/CT2 model: `large-v3`, `distil-*`, quantized repos).
-  Transcription runs **incrementally during the meeting** (blocks of ~45 s, each
-  transcribed once and reused as live subtitles), so after a long meeting you wait
-  only for the last block + diarization + summary instead of the whole recording.
+  Transcription runs **incrementally during the meeting** and live subtitles are
+  real transcription (the streaming lane commits each utterance with a Whisper
+  commit model; the ~45 s block fallback transcribes each block once), so after
+  a long meeting you wait only for the tail + diarization + summary, not the
+  whole recording.
 - **Diarization:** silero voice-activity gating + SpeechBrain ECAPA-TDNN multilingual
   speaker embeddings + clustering with automatic speaker-count estimation
   (non-fatal; falls back to a single speaker).
@@ -82,8 +84,8 @@ Notes:
   `--diar-backend resemblyzer` for a lighter English-centric fallback) + the
   single-utterance embedders the live tracker shares
 - `live.py` — streaming live pipeline (issue #2): energy-VAD micro-segmentation,
-  streaming ASR backends (sherpa-onnx / non-streaming fallback / scripted demo),
-  online speaker centroids, utterance log
+  two-speed live lane (hybrid = streaming partials + whisper commit lane), online
+  speaker centroids, utterance log
 - `summarize.py` — summarizer for any OpenAI-compatible backend: 8 templates,
   language detection & output-language rules
 - `report.py` — Markdown/PDF rendering of transcript + summary (CJK-safe fonts)
@@ -93,6 +95,9 @@ Notes:
 - `translator.py` — resident streaming translator (issue #3): rolling context,
   streaming decode, sentence splitting; optional `llama-server` bring-up for a
   GGUF in the LLM slot
+- `llm_setup.py` — never-skip LLM slot: adopts a running local server, else
+  installs the llama.cpp runtime (GitHub release, sha256-verified) + the tier's
+  GGUF and launches a resident `llama-server` (`--llm-install`, `SECONDED_LLM_INSTALL`)
 - `tts.py` — server-side TTS backends (issue #3): sherpa-onnx offline voices,
   any OpenAI-compatible `/v1/audio/speech` endpoint, deterministic test tones
 - `voices.py` — pre-enrolled voice profiles + consent records (issue #4):
@@ -120,7 +125,9 @@ video/audio upload (`.mkv`, `.mov`, `.mp3`, ...). Models download on first run.
 
 The first run creates `.venv`, installs dependencies, then a short wizard
 checks your hardware (picks a model tier), sets ports, **finds your local LLM**
-(LM Studio / Ollama / llama-server), optionally enables HTTPS for phone mic
+(LM Studio / Ollama / llama-server — and if there is none to find, offers to
+bring its own: llama.cpp + a model sized for your hardware, installed on
+first launch), optionally enables HTTPS for phone mic
 capture and an access token — then starts the server and prints the URLs:
 
 ```
@@ -283,22 +290,25 @@ a different template — no re-transcription.
 | `--summary-url URL` | OpenAI-compatible chat-completions URL | e.g. `http://localhost:1234/v1/chat/completions` |
 | `--summary-model NAME` | model name the summary backend expects | any loaded model |
 | `--tier off\|auto\|minimum\|balanced\|best` | apply a model bundle tier (see *Model tiers*) | default: `off` (per-flag models) |
-| `--live-backend off\|auto\|sherpa\|fake\|qwen\|faster-whisper` | streaming live transcript lane (see *Streaming live transcript*) | default: `auto` = real-time streaming whenever sherpa-onnx is installed |
-| `--live-model DIR\|REPO` | sherpa model for the live lane | default: streaming zipformer zh-en |
+| `--live-backend off\|auto\|hybrid\|sherpa\|whisper-live\|fake\|qwen\|faster-whisper` | live transcript lane (see *Streaming live transcript*) | default: `auto` = best lane this machine can run (`hybrid` → `whisper-live` → `sherpa`) |
+| `--live-model DIR\|REPO` | streaming (partial) model for the live lane | default: streaming zipformer zh-en |
+| `--live-commit-model ID` | faster-whisper model producing the **committed** live text — what translation/dubbing build on | default: `Systran/faster-whisper-small`; tiers scale it (base / small / large-v3-turbo) |
 | `--tts-backend off\|auto\|sherpa\|http\|fake` | server-side dubbed voice for translations (see *Dubbed voice*) | default: `auto` = Kokoro zh+en voice (one-time download on first use) |
 | `--tts-model DIR` / `--tts-url URL` | sherpa TTS model dir / OpenAI-compatible speech endpoint | per chosen backend |
 | `--llm-url URL` + `--llm-model NAME` | translation slot on its own OpenAI-compatible server | defaults to the summary backend |
 | `--llm-launch GGUF [--llm-port N]` | start a resident llama-server for the translation slot | needs the `llama-server` binary |
+| `--llm-install auto\|off` | never-skip LLM slot: with nothing configured **and** nothing found on the local ports, adopt a local server, else auto-install llama.cpp + the tier's GGUF and run it (see *Model tiers*) | default: `auto`; `off` = require your own endpoint |
 | `--auth-token TOKEN` | require this token on every request (see *Security*) | unset = no auth (default) |
 | `--diar-backend ecapa\|resemblyzer` | speaker-embedding backend | default: `ecapa` (multilingual; resemblyzer needs a manual git install) |
 
 Equivalent env vars (same defaults): `ASR_BACKEND`, `ASR_MODEL`, `ASR_ALIGNER`,
 `ASR_DEVICE`, `SUMMARY_API_URL`, `SUMMARY_MODEL`, `SUMMARY_TIMEOUT`,
 `SUMMARIZE_MAX_TOKENS`, `SUMMARIZE_MAX_CHARS`, `SECONDED_TOKEN`, `SECONDED_TIER`,
-`SECONDED_LIVE_BACKEND`, `LIVE_ASR_MODEL`, `SECONDED_TTS_BACKEND`,
+`SECONDED_LIVE_BACKEND`, `LIVE_ASR_MODEL`, `LIVE_COMMIT_MODEL`,
+`LIVE_ASR_LANGUAGE`, `SECONDED_TTS_BACKEND`,
 `SECONDED_TTS_MODEL`, `SECONDED_TTS_URL`, `SECONDED_LLM_URL`, `SECONDED_LLM_MODEL`,
-`LLM_MODEL_PATH`, `LLM_PORT`, `SECONDED_VOICES_DIR`, `SECONDED_VOICE_MATCH`,
-`DIAR_BACKEND`, `MEETINGS_OUTPUT_DIR`, `SECONDED_LLM_CTX`.
+`LLM_MODEL_PATH`, `LLM_PORT`, `SECONDED_LLM_INSTALL`, `SECONDED_VOICES_DIR`,
+`SECONDED_VOICE_MATCH`, `DIAR_BACKEND`, `MEETINGS_OUTPUT_DIR`, `SECONDED_LLM_CTX`.
 (`LM_STUDIO_URL` / `LM_STUDIO_MODEL` / `LM_STUDIO_TIMEOUT` still work as legacy aliases.)
 
 ### Choosing models — examples
@@ -319,8 +329,12 @@ Summary backends: point `--summary-url` at **any** OpenAI-compatible server —
 LM Studio (`:1234`), llama.cpp server, vLLM, Strata, Ollama (`/v1`), etc. When
 pointed at LM Studio (port 1234) the pinned model is auto-loaded via `lms`;
 other backends must already have the model resident (a clear error is raised
-if not). Reasoning models are handled: `reasoning_content` is used when
-`content` comes back empty.
+if not). **And with nothing configured at all, nothing gets skipped:** the
+server discovers a local LM Studio/Ollama/llama-server and adopts it, or
+installs llama.cpp + the tier's GGUF once (first launch, `--llm-install off`
+to disable) and keeps a resident `llama-server` for the whole run — the
+summarizer and live translation never silently sit out. Reasoning models are
+handled: `reasoning_content` is used when `content` comes back empty.
 
 ### Model tiers (in progress — design: [issue #1](https://github.com/yyd330/seconded/issues/1))
 
@@ -336,14 +350,16 @@ python server.py --tier balanced    # or pin one explicitly (env SECONDED_TIER)
 ```
 
 Today a tier applies slots whose backend is already wired — the post-meeting
-ASR slot (`Qwen3-ASR-0.6B` on Balanced, `1.7B` on Best) and, when the
-`sherpa-onnx` package is installed, the streaming live-ASR slot (see
-*Streaming live transcript*); an explicit `--asr-model` / `ASR_MODEL` or
-`--live-backend` always wins, and every other model stays as configured above.
-The translation slot is wired through `--llm-url/--llm-launch` and the voice
-slot through `--tts-backend` (see *Translated text + dubbed voice*) — the
-bundled *weights* for those slots stay *(pending)* until the installer ships
-them.
+ASR slot (`Qwen3-ASR-0.6B` on Balanced, `1.7B` on Best), the live lane's
+**commit model** (whisper base / small / large-v3-turbo; see *Streaming live
+transcript*), whose lane choice stays `auto` (best available here), and the
+**LLM slot**: with no endpoint configured or discovered, the tier's GGUF
+(`Qwen3.5-2B/4B/9B` Q4_K_M, Apache-2.0) plus a MIT-licensed llama.cpp runtime
+auto-install on first launch and serve summary + translation (`llm_setup.py`,
+`GET /api/state → models.llm_setup` for progress, `--llm-install off` to
+disable). An explicit `--asr-model` / `ASR_MODEL` or `--live-backend` always
+wins; the voice slot is wired through `--tts-backend` (see *Dubbed voice*) —
+its bundled *alternatives* stay *(pending)* until the installer ships them.
 
 ### Realtime mode — on by default
 
@@ -357,49 +373,77 @@ pip install sherpa-onnx     # streaming ASR (+ the TTS voice model)
 | Stage (after a speaker finishes a sentence) | Model | Latency (M2 Pro class) |
 |---|---|---|
 | utterance commit (VAD) | energy gate, hysteresis | ≈0.5 s |
-| live transcript (partials + final) | streaming zipformer zh+en | +0.1 s |
+| streaming partials (while talking) | streaming zipformer zh+en | nearly instant |
+| committed utterance text | tier's whisper commit model (base/small/large-v3-turbo, MPS on Apple Silicon) | measured **≈0.9 s** (Balanced) |
 | translated text (per sentence, streamed) | your LLM slot (llama.cpp/LM Studio) | +0.5–1.5 s |
 | dubbed audio clip served | Kokoro int8 zh+en | +1–1.6 s |
 | **first translated sentence + first audio** | | **≈2.5–3.5 s** ✅ ≤5 s |
 
 Every stage is independently switchable (`--live-backend off`,
-`--tts-backend off`) and degrades gracefully: without `sherpa-onnx` the classic
-~45 s block lane is used, without a dubbing voice browsers fall back to
-`speechSynthesis`. All tiers ship this path — see *Model tiers*.
+`--tts-backend off`) and degrades gracefully: without `sherpa-onnx` the live
+lane keeps running as `whisper-live` (dedicated utterance commits, no
+partials), without `faster-whisper` the streaming model commits itself, and
+only without both packages does the classic ~45 s block lane remain — without
+a dubbing voice browsers fall back to `speechSynthesis`. All tiers run the
+same live lane and differ in commit-model size — see *Model tiers*.
 
 ### Streaming live transcript (`live.py` — [issue #2](https://github.com/yyd330/seconded/issues/2))
 
-The default subtitle lane is a true streaming lane: an event-driven VAD
-commits each utterance ~0.5 s after the speaker stops, an online speaker
-tracker labels it immediately (no post-meeting wait for live labels), and
-committed lines stream to the UI as `utterance` events. The accurate
-post-meeting pass (Qwen3-ASR on GPU) is unchanged and replaces the live
-transcript at the end, with the live log kept next to it as
+The live lane is **two-speed**, because a fast partial and an accurate
+committed sentence are different jobs:
+
+* an event-driven VAD commits each utterance ~0.5 s after the speaker stops;
+* the streaming zipformer paints word-by-word **partials** while people talk;
+* a stronger multilingual **commit model** (`--live-commit-model`, default
+  `Systran/faster-whisper-small`; on Apple Silicon it runs on the MPS GPU)
+  re-listens to every finished utterance, and **its text is what gets
+  committed** — the utterance log, the live translation and the dubbing never
+  see the streaming model's weak output;
+* that committed text is also **language-stable**: long clips let whisper
+  detect the language (code-switching meetings follow the speaker), short
+  clips ride the last confident detection, `LIVE_ASR_LANGUAGE` hard-pins.
+  Partial rendering is gated off when the meeting language is outside the
+  zh+en streaming model's coverage — a Spanish meeting gets real Spanish
+  lines from the commit lane instead of zh+en noise scrolling by;
+* committed fragments are **coalesced back into whole sentences** before
+  they reach the translator (the VAD's 0.5 s cuts never get translated or
+  dubbed alone — that was how live dubbing drifted into nonsense);
+* an online speaker tracker labels each utterance immediately (no
+  post-meeting wait for live labels); committed lines stream to the UI as
+  `utterance` events.
+
+The accurate post-meeting pass (Qwen3-ASR on GPU) is unchanged and replaces
+the live transcript at the end, with the live log kept next to it as
 `utterances.jsonl`.
 
 ```bash
-python server.py                       # realtime is on whenever sherpa-onnx is installed
+python server.py                       # realtime is on whenever the packages are installed
 python server.py --live-backend fake   # scripted no-model demo of the live lane
 python server.py --live-backend off    # classic ~45 s block subtitles instead
-curl localhost:8765/api/live           # backend, utterance count, measured commit latency
+curl localhost:8765/api/live           # backend, detected language, utterance count, commit latency
 ```
 
-`auto` (the default, and any tier with `--tier`) enables the streaming lane
-`qwen`/`faster-whisper` reuse the final ASR per utterance (no partials — fine
-when you just want per-sentence subtitles); `sherpa` is the fast path
-(RTF ≈0.05 on CPU, bilingual zh+en). The final `live_transcript:` line and all
-downloads are unaffected. Latency benchmark on real hardware is tracked in
-issue #2; unit tests cover the pipeline with scripted backends.
+`auto` (the default, and any tier with `--tier`) picks the best lane
+available: `hybrid` (streaming partials + committed text) with both packages,
+`whisper-live` (dedicated per-utterance whisper commits, no partials) with
+only faster-whisper, `sherpa` (streaming model commits itself) with only
+sherpa-onnx. `qwen`/`faster-whisper` reuse the final ASR per utterance (no
+partials; shares the final model's lock); `sherpa` is the lightest path
+(RTF ≈0.05 on CPU, zh+en). Measured on an Apple Silicon 12-core: hybrid commit
+latency **≈0.9 s** after end-of-speech (Balanced tier, `avg_latency` on
+`/api/live`). The final `live_transcript:` line and all downloads are
+unaffected. Unit tests cover the pipeline with scripted backends.
 
 ### Translated text + dubbed voice (issue #3)
 
 With the streaming pipeline on, **live translation switches to per-utterance
 streaming** (no flag needed — start translating in the UI): a resident LLM
-request per utterance carries the last few source→target pairs as context
-(consistent names/terms), decodes with SSE streaming, and splits sentences as
-they arrive. Each device gets the translated text in its own target language
-via the usual `translation` UI lane (`utterance_translated` events under the
-hood).
+request per sentence (micro-utterances are coalesced into sentence units
+first, so the interpreter never works on dangling fragments) carries the last
+few source→target pairs as context (consistent names/terms), decodes with SSE
+streaming, and splits sentences as they arrive. Each device gets the
+translated text in its own target language via the usual `translation` UI
+lane (`utterance_translated` events under the hood).
 
 By default (`--tts-backend auto`) the translated sentences are **synthesized
 on the server** — the zh+en Kokoro int8 voice downloads once on first use —
@@ -412,7 +456,8 @@ before.
 # translation slot on its own fast local server (issue #1 Custom/Advanced):
 python server.py --live-backend auto \
     --llm-url http://localhost:8081/v1/chat/completions --llm-model qwen3-4b
-# ...or boot a GGUF right here (requires llama.cpp's llama-server on PATH):
+# ...or boot a GGUF right here (a llama-server binary is used — on PATH or
+# the one the auto-installer put in ~/.cache/seconded/llama/):
 python server.py --llm-launch ~/models/Qwen3.5-4B-Q4_K_M.gguf
 # server-side voice (any OpenAI-compatible speech endpoint / sherpa model dir):
 python server.py --tts-backend http --tts-url http://localhost:8880/v1/audio/speech
@@ -467,12 +512,18 @@ longer input at low-energy boundaries and merges word timestamps back to global 
 faster-whisper handles long audio natively (VAD-filtered, no splitting).
 
 ## Notes / known limits
-- Live subtitles **are** the real transcript: each block is transcribed once and reused
-  by the final pass (no separate lower-quality preview pass anymore).
+- Live subtitles are real transcription, never a mock preview: on the block
+  lane each block is transcribed once and reused by the final pass; on the
+  streaming lane they are committed by the live commit model (a real Whisper —
+  tier-scaled) and later replaced by the accurate post-meeting pass.
 - Diarization quality depends on audio separation; overlapping speech can mislabel.
   Single-speaker meetings are trivially correct.
-- The summarizer talks to the backend at `SUMMARY_API_URL` (see *Choosing models* above).
-- Models are cached in `~/.cache/huggingface/` after first download.
+- The summarizer talks to the backend at `SUMMARY_API_URL` (see *Choosing models* above);
+  with nothing configured it is auto-brought-up (local server adopted, else llama.cpp +
+  tier GGUF installed once) unless `--llm-install off`.
+- Models are cached in `~/.cache/huggingface/` after first download; auto-installed
+  LLM pieces land in `~/.cache/seconded/models/llm/` (GGUF) and
+  `~/.cache/seconded/llama/` (runtime) — delete either to reset.
 - Long-lived processes slowly grow memory in proportion to total audio transcribed
   (raw buffers held per session) — restart the server after many hours of continuous
   live capture; finished-meeting files on disk are unaffected.

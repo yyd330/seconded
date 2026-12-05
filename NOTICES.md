@@ -11,8 +11,9 @@ backend has not landed yet.
 | Slot | Model | License | ~Size | Status |
 |---|---|---|---|---|
 | live_asr | csukuangfj/sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20 | Apache-2.0 | 200 MB | ready |
+| live_asr | Systran/faster-whisper-base | MIT | 145 MB | ready |
 | final_asr | sherpa-onnx/streaming-zipformer-bilingual-zh-en | Apache-2.0 | 100 MB | pending |
-| llm | Qwen/Qwen3.5-2B Q4_K_M | Apache-2.0 | 1400 MB | pending |
+| llm | unsloth/Qwen3.5-2B-GGUF | Apache-2.0 | 1280 MB | ready |
 | tts | kokoro-int8-multi-lang-v1_1 (Kokoro-82M) | Apache-2.0 | 600 MB | ready |
 
 ## ⚖️ Balanced tier (~7 GB)
@@ -20,9 +21,9 @@ backend has not landed yet.
 | Slot | Model | License | ~Size | Status |
 |---|---|---|---|---|
 | live_asr | csukuangfj/sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20 | Apache-2.0 | 200 MB | ready |
-| live_asr | csukuangfj/sherpa-onnx-whisper-base.en | MIT | 220 MB | pending |
+| live_asr | Systran/faster-whisper-small | MIT | 484 MB | ready |
 | final_asr | Qwen/Qwen3-ASR-0.6B | Apache-2.0 | 1800 MB | ready |
-| llm | Qwen/Qwen3.5-4B Q4_K_M | Apache-2.0 | 2600 MB | pending |
+| llm | unsloth/Qwen3.5-4B-GGUF | Apache-2.0 | 2740 MB | ready |
 | tts | kokoro-int8-multi-lang-v1_1 (Kokoro-82M) | Apache-2.0 | 600 MB | ready |
 
 ## 👑 Best tier (~16 GB)
@@ -30,9 +31,9 @@ backend has not landed yet.
 | Slot | Model | License | ~Size | Status |
 |---|---|---|---|---|
 | live_asr | csukuangfj/sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20 | Apache-2.0 | 200 MB | ready |
-| live_asr | openai/whisper-large-v3 (streaming) | Apache-2.0 | 3100 MB | pending |
+| live_asr | deepdml/faster-whisper-large-v3-turbo-ct2 | MIT | 1618 MB | ready |
 | final_asr | Qwen/Qwen3-ASR-1.7B | Apache-2.0 | 3600 MB | ready |
-| llm | Qwen/Qwen3.5-9B Q4_K_M | Apache-2.0 | 5500 MB | pending |
+| llm | unsloth/Qwen3.5-9B-GGUF | Apache-2.0 | 5680 MB | ready |
 | tts | Qwen/Qwen3-TTS-12Hz-1.7B-Base | Apache-2.0 | 3400 MB | pending |
 
 ## Common components (all tiers)
@@ -42,6 +43,7 @@ backend has not landed yet.
 | silero-vad (ONNX mirror) | MIT | voice activity gating; recheck upstream license before release |
 | speechbrain/spkrec-ecapa-voxceleb | Apache-2.0 | speaker diarization embeddings (shared with the online live speaker tracker, issue #2) |
 | inworld/voice-isolator-64m | Apache-2.0 | optional noisy-room cleanup |
+| ggml-org/llama.cpp (llama-server binary) | MIT | resident inference runtime for the llm slot; one-time download of the official prebuilt release for this platform (llm_setup.py) — --llm-install off disables the auto-install |
 
 User-supplied models (Custom/Advanced mode) keep their own
 licenses; Seconded never redistributes them.

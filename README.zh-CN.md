@@ -262,7 +262,7 @@ python server.py --tier balanced    # 或显式指定（env SECONDED_TIER）
 - 实时字幕**就是**正式转写，绝非低质量预览：回退块模式下每块只转写一次并被最终管线复用；流式通道由实时提交模型（真正的 Whisper，随档位缩放）逐句定稿，最终由会后精确转写替换。
 - 说话人分离质量取决于音频分离程度；重叠发言可能标错。单人会议天然准确。
 - 摘要器通过 `SUMMARY_API_URL` 指向的后端工作（见上文*模型选择*）；什么都没配置时会自动拉起（接管本地服务器，或首次安装 llama.cpp + 档位 GGUF），除非 `--llm-install off`。
-- 模型首次下载后缓存在 `~/.cache/huggingface/`；自动安装的 LLM 组件位于 `~/.cache/seconded/models/llm/`（GGUF）与 `~/.cache/seconded/llama/`（运行时）。
+- 模型首次下载后缓存在 `~/.cache/huggingface/`；自动安装的 LLM 组件位于 `~/.cache/seconded/models/llm/`（GGUF）与 `~/.cache/seconded/llama/`（运行时）。企业网络重新签署 HTTPS 导致的证书错误（self-signed certificate in certificate chain）会自动改走操作系统证书库信任；显式设置 `SSL_CERT_FILE` 始终优先。
 
 ## 安全
 

@@ -26,7 +26,17 @@ First-run downloads come from Hugging Face (models) and GitHub (llama.cpp).
 They resume from cache — but if they stall on a machine that *does* have
 internet, the network path to those hosts is the problem, not Seconded:
 - Run `seconded doctor` — it reports whether `huggingface.co` and
-  `api.github.com` are reachable.
+  `api.github.com` are reachable, using the same TLS stack as the downloads.
+- **“SSL: CERTIFICATE_VERIFY_FAILED … self-signed certificate in certificate
+  chain”** (and endless `Retrying in 5s` lines for `us.aws.cdn.hf.co`): your
+  network is a corporate/school network that re-signs HTTPS with its own root
+  CA. Browsers and Seconded's own server trust it via the Windows/macOS
+  certificate store; Seconded now installs that same trust for every download
+  automatically (the `truststore` package). On an install predating it, rerun
+  `./seconded` (or `pip install -r requirements.txt`). If your IT team hands
+  you a CA bundle instead, `export SSL_CERT_FILE=/path/ca.pem`
+  (PowerShell: `$env:SSL_CERT_FILE="C:\path\ca.pem"`) — that choice always
+  wins.
 - Behind a corporate proxy: `export HTTPS_PROXY=http://…` (PowerShell:
   `$env:HTTPS_PROXY="http://…"`) and start again — downloads follow it.
 - Where huggingface.co is unreachable/blocked: point every download at a

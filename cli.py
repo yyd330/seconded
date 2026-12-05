@@ -762,21 +762,44 @@ def doctor_checks(p: "dict | None") -> "list[Check]":
                             "" if free_gb > 10 else "models + recordings want ~10-20 GB headroom"))
     except OSError:
         pass
-    # first-run model downloads stall silently when the sources are
-    # unreachable — say so here, where we can name the fix
+    # first-run model downloads stall when the sources are unreachable or
+    # TLS is intercepted — check them the way the downloader does (requests +
+    # CDN redirect), where the OS-trust-store patch is visible, and name the fix
     hf = (os.environ.get("HF_ENDPOINT") or "https://huggingface.co").rstrip("/")
     fix = ("behind a proxy? export HTTPS_PROXY=… ; huggingface.co unreachable "
            "from your network? export HF_ENDPOINT=https://hf-mirror.com "
            "(mirror) and retry")
-    for label, url in ((f"models: {hf}", hf + "/api/models/gpt2"),
-                       ("models: api.github.com", "https://api.github.com")):
+    cert_fix = ("TLS interception — the network re-signs certificates. Fix: "
+                "rerun setup (installs truststore → OS certificate store), "
+                "or export SSL_CERT_FILE=<corporate-ca.pem> / "
+                "REQUESTS_CA_BUNDLE=<ca.pem> and retry")
+    try:                                     # mirror the server's TLS handling
+        import llm_setup
+        llm_setup.use_os_trust_store()
+    except Exception:
+        pass
+    try:
+        import requests
+    except ImportError:
+        requests = None
+    targets = ((f"models: {hf}", hf + "/gpt2/resolve/main/config.json"),
+               ("models: api.github.com", "https://api.github.com"))
+    for label, url in targets:
         try:
-            status, _ = http_get(url, timeout=6)
+            if requests is not None:
+                r = requests.get(url, timeout=8, allow_redirects=True,
+                                 headers={"User-Agent": "seconded-cli"})
+                r.close()
+                status = r.status_code
+            else:                            # stdlib fallback (no CDN hop)
+                status, _ = http_get(url, timeout=8)
             checks.append(Check("ok", label, f"reachable (HTTP {status})"))
-        except Exception:
+        except Exception as e:
+            bad = "certificate" in str(e).lower()
             checks.append(Check("warn", label,
-                                "unreachable — first-run model downloads "
-                                "will stall", fix))
+                                f"unreachable — first-run model downloads "
+                                f"will stall ({type(e).__name__})",
+                                cert_fix if bad else fix))
     return checks
 
 

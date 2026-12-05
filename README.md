@@ -555,7 +555,9 @@ faster-whisper handles long audio natively (VAD-filtered, no splitting).
   `~/.cache/seconded/llama/` (runtime) — delete either to reset. If first-run
   downloads stall on a connected machine, see
   [Troubleshooting](docs/TROUBLESHOOTING.md#setup--startup) — `HF_ENDPOINT`
-  (mirror) and `HTTPS_PROXY` are honored by every download.
+  (mirror) and `HTTPS_PROXY` are honored by every download. Corporate TLS
+  interception ("self-signed certificate in certificate chain") is trusted via
+  the OS certificate store automatically; an explicit `SSL_CERT_FILE` always wins.
 - Long-lived processes slowly grow memory in proportion to total audio transcribed
   (raw buffers held per session) — restart the server after many hours of continuous
   live capture; finished-meeting files on disk are unaffected.

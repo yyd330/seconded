@@ -211,6 +211,44 @@ def test_hf_mirror_and_xet_default():
     print("  OK")
 
 
+def test_os_trust_store():
+    print("Testing OS trust store patch (corporate TLS interception)...")
+    # corporate proxies re-sign TLS with a root CA only the OS store knows;
+    # urllib3 must get truststore contexts so requests/huggingface_hub verify
+    # like the browser instead of failing "self-signed certificate in chain"
+    flag0 = llm_setup.OS_TRUST_STORE
+    try:
+        # an explicit CA bundle always wins — no patch
+        os.environ["SSL_CERT_FILE"] = "/tmp/explicit-ca.pem"
+        llm_setup.OS_TRUST_STORE = False
+        llm_setup.use_os_trust_store()
+        assert llm_setup.OS_TRUST_STORE is False, \
+            "explicit SSL_CERT_FILE must suppress the patch"
+        del os.environ["SSL_CERT_FILE"]
+        try:
+            import truststore
+            import urllib3.connection
+        except ImportError:
+            print("  (truststore absent — graceful no-op path verified)")
+            return
+        llm_setup.use_os_trust_store()
+        assert llm_setup.OS_TRUST_STORE is True
+        ctx = urllib3.connection.create_urllib3_context()
+        assert isinstance(ctx, truststore.SSLContext), type(ctx)
+        import ssl
+        ctx2 = urllib3.connection.create_urllib3_context(
+            cert_reqs=ssl.CERT_NONE)
+        assert ctx2.verify_mode == ssl.CERT_NONE
+        assert ctx2.check_hostname is False
+        # the patch is surgical: stdlib server contexts stay untouched
+        srv = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        assert not isinstance(srv, truststore.SSLContext)
+        print("  OK")
+    finally:
+        llm_setup.OS_TRUST_STORE = flag0
+        os.environ.pop("SSL_CERT_FILE", None)
+
+
 def test_tier_gguf_registry():
     print("Testing tier gguf registry entries...")
     import tiers
@@ -304,7 +342,7 @@ if __name__ == "__main__":
     for fn in (test_platform_assets, test_release_parsing,
                test_download_verify_extract, test_discovery,
                test_gguf_selection, test_hf_mirror_and_xet_default,
-               test_tier_gguf_registry,
+               test_os_trust_store, test_tier_gguf_registry,
                test_bring_up_paths, test_server_wiring):
         fn()
     print("\nAll llm_setup tests passed.")

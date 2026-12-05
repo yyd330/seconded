@@ -13,7 +13,7 @@ if (-not (Test-Path $py)) {
     .\setup.ps1
 }
 
-& $py -c "import flask, requests" 2>$null | Out-Null
+& $py -c "import flask, requests, truststore" 2>$null | Out-Null
 if ($LASTEXITCODE -ne 0) {
     Write-Host "Finishing dependency install (several GB with torch - be patient)..."
     & $py -m pip install --upgrade pip | Out-Null

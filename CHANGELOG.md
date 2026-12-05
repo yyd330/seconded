@@ -69,6 +69,18 @@ versions follow [SemVer](https://semver.org/spec/v2.0.0.html).
   `GET /api/live` reports the detected `language`.
 
 ### Fixed
+- **Downloads behind a TLS-intercepting network (the Windows follow-up:
+  `SSL: CERTIFICATE_VERIFY_FAILED … self-signed certificate in certificate
+  chain` + endless `Retrying in 5s` for `us.aws.cdn.hf.co`).** Corporate/school
+  proxies re-sign HTTPS with their own root CA — the OS trusts it (browsers
+  work) but certifi never does, so every `huggingface_hub` download died on
+  verification. All downloads now verify through the OS certificate store
+  (`truststore`, wired surgically into urllib3's context factory so Seconded's
+  own HTTPS serving and `verify=False` semantics are untouched); an explicit
+  `SSL_CERT_FILE`/`REQUESTS_CA_BUNDLE` still wins, certificate failures carry
+  a targeted fix message, `seconded doctor` checks the model sources through
+  the real download stack, and the `seconded`/`seconded.ps1` probes backfill
+  the new dependency on existing installs.
 - The background LLM-setup statuses (`local LLM setup — …`, `LLM ready — …`,
   `LLM setup failed: …`) were the only status lines the UI showed untranslated;
   they now ride the `STATUS_PATTERNS` table (zh / zh-TW / es).

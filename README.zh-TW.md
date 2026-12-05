@@ -262,7 +262,7 @@ python server.py --tier balanced    # 或顯式指定（env SECONDED_TIER）
 - 即時字幕**就是**正式轉錄，絕非低品質預覽：退回塊模式下每塊僅轉寫一次並由最終管線重複使用；串流通道由即時提交模型（真正的 Whisper，依級別縮放）逐句定稿，最終由會後精確轉錄取代。
 - 說話者分離品質取決於音訊分離程度；重疊發言可能標錯。單一說話者會議天然準確。
 - 摘要器透過 `SUMMARY_API_URL` 指向的後端運作（見上文*模型選擇*）；什麼都沒設定時會自動拉起（接管本機伺服器，或首次安裝 llama.cpp + 級別 GGUF），除非 `--llm-install off`。
-- 模型首次下載後快取於 `~/.cache/huggingface/`；自動安裝的 LLM 元件位於 `~/.cache/seconded/models/llm/`（GGUF）與 `~/.cache/seconded/llama/`（執行期）。
+- 模型首次下載後快取於 `~/.cache/huggingface/`；自動安裝的 LLM 元件位於 `~/.cache/seconded/models/llm/`（GGUF）與 `~/.cache/seconded/llama/`（執行期）。企業網路重新簽署 HTTPS 造成的憑證錯誤（self-signed certificate in certificate chain）會自動改走作業系統憑證庫信任；顯式設定 `SSL_CERT_FILE` 始終優先。
 
 ## 安全性
 

@@ -96,6 +96,74 @@ CANDIDATES = [
     ("127.0.0.1", 8081, "llama-server"),
 ]
 
+#: True once requests/huggingface_hub HTTPS verifies against the operating
+#: system's certificate store (set by use_os_trust_store)
+OS_TRUST_STORE = False
+
+
+def use_os_trust_store() -> None:
+    """Verify downloads against the OS trust store instead of certifi.
+
+    Corporate/school networks commonly re-sign TLS with their own root CA.
+    The OS — browsers, Python's stdlib — trusts it; the static certifi bundle
+    bundled with `requests` never will, so model downloads die with
+    "SSL: CERTIFICATE_VERIFY_FAILED … self-signed certificate in certificate
+    chain" while the browser works fine (Windows bug report, 2026-12).
+    `truststore` hands the OS store — Windows root CAs included — to urllib3,
+    the TLS layer under requests + huggingface_hub. Only urllib3's context
+    factory is patched, deliberately: truststore's own inject_into_ssl() also
+    swallows server-side contexts and CA pinning, which would break Seconded
+    serving its own HTTPS certificate. An explicit REQUESTS_CA_BUNDLE /
+    SSL_CERT_FILE always wins; without truststore installed this is a no-op.
+    """
+    global OS_TRUST_STORE
+    if OS_TRUST_STORE:
+        return
+    if os.environ.get("REQUESTS_CA_BUNDLE") or os.environ.get("SSL_CERT_FILE"):
+        return                            # user chose a CA bundle; respect it
+    try:
+        import ssl
+
+        import truststore
+        import urllib3.connection
+        import urllib3.util.ssl_
+    except ImportError:
+        return
+
+    def _os_context(ssl_version=None, cert_reqs=None, options=None,
+                    ciphers=None, *args, **kwargs):
+        ctx = truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        if cert_reqs is not None:
+            if cert_reqs == ssl.CERT_NONE:      # mirror stdlib+urllib3 rules
+                ctx.check_hostname = False
+            ctx.verify_mode = cert_reqs         # honors CERT_NONE (raw pins)
+        return ctx
+
+    # both module namespaces import the factory by name; patch every alias
+    urllib3.util.ssl_.create_urllib3_context = _os_context
+    urllib3.connection.create_urllib3_context = _os_context
+    OS_TRUST_STORE = True
+    log.info("HTTPS downloads verify against the OS certificate store "
+             "(truststore) — corporate TLS interception stays a trusted path")
+
+
+use_os_trust_store()
+
+
+def _net_hint(err) -> str:
+    """Actionable 'how to fix' tail for a download failure, tuned to the error."""
+    if "certificate" in str(err).lower():
+        return ("TLS verification failed — typical on networks that re-sign "
+                "HTTPS (corporate proxy): rerun setup or `pip install "
+                "truststore` so Seconded can verify against the OS "
+                "certificate store, or export SSL_CERT_FILE=<corporate-ca.pem>"
+                " (docs/TROUBLESHOOTING.md)")
+    return ("if this network cannot reach huggingface.co/github.com: behind "
+            "a proxy? export HTTPS_PROXY=…; huggingface.co blocked? export "
+            "HF_ENDPOINT=https://hf-mirror.com and start again "
+            "(docs/TROUBLESHOOTING.md)")
+
+
 _STATUS_LOCK = threading.Lock()
 STATUS = {
     "phase": "idle",   # idle|discovering|installing-runtime|downloading-model
@@ -298,8 +366,7 @@ def install_runtime(progress=None) -> str:
     except OSError as e:  # requests errors subclass OSError, as do builtins
         raise RuntimeError(
             "could not reach api.github.com to look up the llama.cpp runtime"
-            f": {e} — behind a corporate proxy? set HTTPS_PROXY=… and retry "
-            "(docs/TROUBLESHOOTING.md)") from e
+            f": {e} — {_net_hint(e)}") from e
     kind = "zip" if url.endswith(".zip") else "tar.gz"
     into = os.path.join(LLAMA_ROOT, tag)
     os.makedirs(into, exist_ok=True)
@@ -315,8 +382,7 @@ def install_runtime(progress=None) -> str:
         except OSError as e:
             raise RuntimeError(
                 "could not download the llama.cpp runtime from github.com: "
-                f"{e} — behind a corporate proxy? set HTTPS_PROXY=… and "
-                "retry (docs/TROUBLESHOOTING.md)") from e
+                f"{e} — {_net_hint(e)}") from e
         binary = _extract(archive, kind, into)
     finally:
         shutil.rmtree(tmpdir, ignore_errors=True)
@@ -380,10 +446,8 @@ def fetch_model(repo: str, filename: str, progress=None,
             "existing server") from e
     except Exception as e:
         raise RuntimeError(
-            f"could not download {repo}/{filename}: {e} — if huggingface.co "
-            "is unreachable from this network, retry with a mirror: "
-            "set HF_ENDPOINT=https://hf-mirror.com (or HTTPS_PROXY for a "
-            "corporate proxy) and start again") from e
+            f"could not download {repo}/{filename}: {e} — {_net_hint(e)}") \
+            from e
     if os.path.abspath(path) != os.path.abspath(dest):
         shutil.move(path, dest)
     return dest

@@ -40,7 +40,7 @@ python cli.py doctor            # environment diagnostics
 | `diarize.py` | silero-VAD regions → ECAPA embeddings → agglomerative clustering, silhouette k selection |
 | `summarize.py` | prompt builders (7 visible templates + 1 hidden legacy alias × 3 lengths × N output languages incl. zh-TW), chunk + context-overflow retry, thinking-suppression payloads |
 | `translate.py` `translator.py` | resident streaming translation (sentence-buffered), llama-server launcher (`--ctx-size` 16 K, `-ngl 99`) |
-| `llm_setup.py` | never-skip LLM slot: adopt a local OpenAI server, else install llama.cpp (GitHub release, sha256-verified) + tier GGUF and run a managed llama-server |
+| `llm_setup.py` | never-skip LLM slot: adopt a local OpenAI server, else install llama.cpp (GitHub release, sha256-verified) + tier GGUF and run a managed llama-server; downloads verify via the OS cert store (truststore; `SSL_CERT_FILE`/`REQUESTS_CA_BUNDLE` override) |
 | `tts.py` `voices.py` | Kokoro int8 dubbing (sherpa-onnx) / enrolled voice profiles, consent, monotonic sids, path-traversal-guarded slugs |
 | `tiers.py` | model bundles per hardware tier (auto/minimum/balanced/best), license registry → NOTICES.md |
 | `report.py` | md/pdf/vtt renderers (CJK-safe) |
@@ -81,6 +81,8 @@ DIAR_BACKEND, MEETINGS_OUTPUT_DIR, …`; legacy `LM_STUDIO_*` aliases still
 read). Precedence: flag > env > default. Model downloads also honor upstream
 `HF_ENDPOINT` (mirror) + `HTTPS_PROXY`, and default `HF_HUB_DISABLE_XET=1`
 (Xet's extra CDN hosts hang firewalled downloads; set `0` to re-enable).
+HTTPS verify uses the OS cert store (truststore) unless `SSL_CERT_FILE` /
+`REQUESTS_CA_BUNDLE` is set.
 
 ## Test entry points
 

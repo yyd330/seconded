@@ -264,7 +264,7 @@ Una reunión de 84 minutos necesitaba antes ~95 min de transcripción posterior;
 - Los subtítulos en vivo **son** transcripción real, nunca una vista previa: en el canal de bloqueo cada bloque se transcribe una vez y el pase final lo reutiliza; en el canal de streaming los confirma el modelo de commit (Whisper real, dimensionado por nivel) y los reemplaza el pase preciso posterior a la reunión.
 - La calidad de la diariización depende de la separación del audio; el habla superpuesta puede etiquetarse mal. Las reuniones de un solo hablante son trivialmente correctas.
 - El generador de resúmenes habla con el backend en `SUMMARY_API_URL` (ver *Elección de modelos* arriba); sin nada configurado se autoconfigura (adopta un servidor local o instala una vez llama.cpp + el GGUF del nivel) salvo `--llm-install off`.
-- Los modelos se almacenan en caché en `~/.cache/huggingface/` tras la primera descarga; las piezas del LLM autoinstalado viven en `~/.cache/seconded/models/llm/` (GGUF) y `~/.cache/seconded/llama/` (runtime).
+- Los modelos se almacenan en caché en `~/.cache/huggingface/` tras la primera descarga; las piezas del LLM autoinstalado viven en `~/.cache/seconded/models/llm/` (GGUF) y `~/.cache/seconded/llama/` (runtime). La interceptación TLS corporativa («self-signed certificate in certificate chain») se confía automáticamente en el almacén de certificados del sistema; un `SSL_CERT_FILE` explícito siempre tiene prioridad.
 
 ## Seguridad
 

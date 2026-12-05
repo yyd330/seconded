@@ -30,6 +30,10 @@ scikit-learn>=1.3
 # Comment these out only for the classic ~45 s block lane + browser voices.
 sherpa-onnx>=1.10
 huggingface_hub>=0.23   # the automatic model download above
+# verify HTTPS with the OS certificate store (browsers' trust): corporate TLS
+# interception otherwise kills downloads with "self-signed certificate in
+# certificate chain" (llm_setup.use_os_trust_store)
+truststore>=0.9.1
 
 # Audio I/O + resampling
 soundfile>=0.12

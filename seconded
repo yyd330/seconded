@@ -15,8 +15,9 @@ if [ ! -x "$PYBIN" ] || ! "$PYBIN" -c '' >/dev/null 2>&1; then
     ./setup.sh
 fi
 
-# venv alive but deps missing (setup interrupted): finish the install.
-if ! "$PYBIN" -c 'import flask, requests' >/dev/null 2>&1; then
+# venv alive but deps missing (setup interrupted, or a requirement added
+# since — truststore): finish the install.
+if ! "$PYBIN" -c 'import flask, requests, truststore' >/dev/null 2>&1; then
     echo "Finishing dependency install (several GB with torch — be patient)..."
     "$PYBIN" -m pip install --upgrade pip >/dev/null
     "$PYBIN" -m pip install -r requirements.txt

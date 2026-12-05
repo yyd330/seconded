@@ -190,6 +190,27 @@ def test_gguf_selection():
     print("  OK")
 
 
+def test_hf_mirror_and_xet_default():
+    print("Testing HF_ENDPOINT mirror + Xet disabled by default...")
+    # a firewalled cas-server.xethub.hf.co hangs Xet downloads silently —
+    # Seconded defaults to the classic (proxy-friendly) CDN path
+    assert os.environ.get("HF_HUB_DISABLE_XET") == "1", \
+        "llm_setup must setdefault HF_HUB_DISABLE_XET=1 at import"
+    tree = [{"path": "A-Q4_K_M.gguf"}]
+    old_base = llm_setup.HF_BASE
+    try:
+        # _pick_gguf_file must ask the mirror when HF_ENDPOINT points at one
+        llm_setup.HF_BASE = "https://hf-mirror.com"
+        llm_setup.requests = fake_requests(
+            {"https://hf-mirror.com/api/models/*":
+             FakeResponse(json.dumps(tree).encode())})
+        assert llm_setup._pick_gguf_file("x/y", "A-Q4_K_M.gguf") == "A-Q4_K_M.gguf"
+    finally:
+        llm_setup.HF_BASE = old_base
+        del llm_setup.requests
+    print("  OK")
+
+
 def test_tier_gguf_registry():
     print("Testing tier gguf registry entries...")
     import tiers
@@ -222,7 +243,7 @@ def test_bring_up_paths():
         # 2. nothing around -> runtime + GGUF + managed launch
         llm_setup.discover = lambda **kw: None
         llm_setup.install_runtime = lambda progress=None: "/cache/llama/b1/llama-server"
-        llm_setup.fetch_model = lambda repo, file, progress=None: f"/cache/{file}"
+        llm_setup.fetch_model = lambda repo, file, progress=None, **kw: f"/cache/{file}"
         seen = {}
 
         def launcher(path, port, model_name, binary, ready_timeout):
@@ -282,7 +303,8 @@ def test_server_wiring():
 if __name__ == "__main__":
     for fn in (test_platform_assets, test_release_parsing,
                test_download_verify_extract, test_discovery,
-               test_gguf_selection, test_tier_gguf_registry,
+               test_gguf_selection, test_hf_mirror_and_xet_default,
+               test_tier_gguf_registry,
                test_bring_up_paths, test_server_wiring):
         fn()
     print("\nAll llm_setup tests passed.")

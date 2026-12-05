@@ -21,6 +21,23 @@ versions follow [SemVer](https://semver.org/spec/v2.0.0.html).
   (`llm_auto: false`). SIGTERM now tears the managed child down too.
 
 ### Changed
+- **README redesign:** centered hero (tagline, badge row, screenshot), a
+  highlights table, a Contents strip, a mermaid pipeline diagram, GitHub
+  alerts for security, a Files table and a Summary-templates table; feature
+  deep-dives promoted to top-level sections with clean anchor slugs (all
+  in-page links verified). The hero was mirrored into the zh-CN/zh-TW/es
+  READMEs.
+- **Docs audit (this pass):** every README claim re-verified against the
+  code — the ASR default is now described correctly (MPS on Apple Silicon,
+  not "on CPU"), the localized READMEs (zh-CN/zh-TW/es) caught up with the
+  live lane, tiers, auto-installed LLM, launchd and the full flags/env
+  tables, `AGENTS.md`'s endpoint map now names the routes that actually
+  exist (`/ingest`, `/end`, `/history/…`, not `/audio`/`/stop`/`/meeting/`),
+  and the env-var lists gained the vars the code has always read
+  (`TRANSLATE_*`, `SUMMARIZE_TIMEOUT`, `SUMMARY_LOAD_WAIT/RETRIES`,
+  `SECONDED_TTS_VOICE`, `SECONDED_CACHE_DIR`, `LM_STUDIO_BIN`). Dead code
+  swept: unused `_read_wav` (voices.py), redundant `global` declarations
+  (translate.py), stale back-compat comments (asr_engine.py).
 - **Live transcript quality (issue #2 live-quality review): the live lane is
   now two-speed (`hybrid`, the new default).** The 2023 streaming zipformer
   now only paints the fast partials; a per-tier multilingual Whisper commit

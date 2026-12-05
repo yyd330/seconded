@@ -75,6 +75,18 @@ LLM_MODEL_DIR = os.path.join(CACHE_ROOT, "models", "llm")
 
 _GITHUB_API = "https://api.github.com/repos/ggml-org/llama.cpp/releases"
 
+#: Hugging Face base URL — respects HF_ENDPOINT so restricted networks can
+#: point every download at a mirror (e.g. https://hf-mirror.com). Read at
+#: import; matches what huggingface_hub itself does.
+HF_BASE = (os.environ.get("HF_ENDPOINT") or "https://huggingface.co").rstrip("/")
+
+#: Xet (hf_xet), huggingface_hub's default high-throughput backend, streams
+#: from extra hosts (cas-server.xethub.hf.co …) that corporate/firewalled
+#: networks often black-hole — the download then silently retries forever.
+#: The classic CDN path is proxy-friendly and single-host, so it is the
+#: default here; users who want Xet can export HF_HUB_DISABLE_XET=0.
+os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
+
 #: OpenAI-compatible local servers worth probing before installing anything,
 #: mirrored from the `seconded` wizard's candidate list in cli.py
 CANDIDATES = [
@@ -277,11 +289,17 @@ def install_runtime(progress=None) -> str:
     if existing:
         return existing
     _set("installing-runtime", "querying GitHub for the latest llama.cpp build")
-    latest = _gh_api("/latest")
-    tag = _nightly_tag(latest)
-    release = latest if tag == latest.get("tag_name") else _gh_api(
-        f"/tags/{tag}")
-    asset, url, digest = _pick_asset(release)
+    try:
+        latest = _gh_api("/latest")
+        tag = _nightly_tag(latest)
+        release = latest if tag == latest.get("tag_name") else _gh_api(
+            f"/tags/{tag}")
+        asset, url, digest = _pick_asset(release)
+    except OSError as e:  # requests errors subclass OSError, as do builtins
+        raise RuntimeError(
+            "could not reach api.github.com to look up the llama.cpp runtime"
+            f": {e} — behind a corporate proxy? set HTTPS_PROXY=… and retry "
+            "(docs/TROUBLESHOOTING.md)") from e
     kind = "zip" if url.endswith(".zip") else "tar.gz"
     into = os.path.join(LLAMA_ROOT, tag)
     os.makedirs(into, exist_ok=True)
@@ -292,7 +310,13 @@ def install_runtime(progress=None) -> str:
         if progress:
             progress(f"downloading llama.cpp {tag} "
                      f"({int(asset.get('size', 0)) // 1048576} MB, MIT-licensed)")
-        _download(url, archive, digest, progress)
+        try:
+            _download(url, archive, digest, progress)
+        except OSError as e:
+            raise RuntimeError(
+                "could not download the llama.cpp runtime from github.com: "
+                f"{e} — behind a corporate proxy? set HTTPS_PROXY=… and "
+                "retry (docs/TROUBLESHOOTING.md)") from e
         binary = _extract(archive, kind, into)
     finally:
         shutil.rmtree(tmpdir, ignore_errors=True)
@@ -314,7 +338,7 @@ def _pick_gguf_file(repo: str, wanted: str) -> str:
     single-file-downloaded usefully)."""
     try:
         tree = requests.get(
-            f"https://huggingface.co/api/models/{repo}/tree/main",
+            f"{HF_BASE}/api/models/{repo}/tree/main",
             timeout=15, headers={"User-Agent": "seconded-llm-setup"}).json()
         names = [e["path"] for e in tree
                  if isinstance(e, dict) and e.get("path", "").endswith(".gguf")
@@ -333,7 +357,8 @@ def _pick_gguf_file(repo: str, wanted: str) -> str:
     return wanted
 
 
-def fetch_model(repo: str, filename: str, progress=None) -> str:
+def fetch_model(repo: str, filename: str, progress=None,
+                approx_mb: int = None) -> str:
     """Download one GGUF (or reuse the cached copy). Returns the path."""
     filename = _pick_gguf_file(repo, filename)
     dest = model_path(repo, filename)
@@ -341,9 +366,9 @@ def fetch_model(repo: str, filename: str, progress=None) -> str:
         return dest
     _set("downloading-model", f"{repo} · {filename} (first run only)")
     if progress:
-        progress(f"downloading {filename} from {repo}")
+        size = f" (~{approx_mb} MB, first run only)" if approx_mb else ""
+        progress(f"downloading {filename} from {repo}{size}")
     os.makedirs(os.path.dirname(dest), exist_ok=True)
-    os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
     try:
         from huggingface_hub import hf_hub_download
         path = hf_hub_download(repo_id=repo, filename=filename,
@@ -354,7 +379,11 @@ def fetch_model(repo: str, filename: str, progress=None) -> str:
             "`pip install huggingface_hub` or point SUMMARY_API_URL at an "
             "existing server") from e
     except Exception as e:
-        raise RuntimeError(f"could not download {repo}/{filename}: {e}") from e
+        raise RuntimeError(
+            f"could not download {repo}/{filename}: {e} — if huggingface.co "
+            "is unreachable from this network, retry with a mirror: "
+            "set HF_ENDPOINT=https://hf-mirror.com (or HTTPS_PROXY for a "
+            "corporate proxy) and start again") from e
     if os.path.abspath(path) != os.path.abspath(dest):
         shutil.move(path, dest)
     return dest
@@ -407,7 +436,8 @@ def bring_up(tier_id: str, port: int = 8081, progress=None,
             f"(~{need} MB needed) — free space, or point SUMMARY_API_URL "
             "at an existing server and retry")
     binary = install_runtime(progress)
-    path = fetch_model(gguf["repo"], gguf["file"], progress)
+    path = fetch_model(gguf["repo"], gguf["file"], progress,
+                       approx_mb=gguf.get("approx_mb"))
     used = os.path.basename(path)
 
     _set("starting", f"llama-server :{port} ({used})")

@@ -21,6 +21,21 @@ Python, moved folder). Fix: `rm -rf .venv && ./setup.sh`.
 Rerun `./seconded` — it resumes the install. `torch` and the ML stack are
 several GB; slow connections can time out: rerun and it continues from cache.
 
+**First run sits on “downloading model” / “loading ASR” for very long (or forever)**
+First-run downloads come from Hugging Face (models) and GitHub (llama.cpp).
+They resume from cache — but if they stall on a machine that *does* have
+internet, the network path to those hosts is the problem, not Seconded:
+- Run `seconded doctor` — it reports whether `huggingface.co` and
+  `api.github.com` are reachable.
+- Behind a corporate proxy: `export HTTPS_PROXY=http://…` (PowerShell:
+  `$env:HTTPS_PROXY="http://…"`) and start again — downloads follow it.
+- Where huggingface.co is unreachable/blocked: point every download at a
+  mirror with `export HF_ENDPOINT=https://hf-mirror.com` and start again.
+- Seconded already avoids Hugging Face's Xet transfer backend by default
+  (`HF_HUB_DISABLE_XET=1`) because its extra CDN hosts are commonly
+  black-holed by firewalls; only set it to `0` if your network is known to
+  like it.
+
 **“Port 8765 is already in use”**
 Something else owns the port (or a previous Seconded is running: check
 `seconded status`, then `seconded stop`). To move: `seconded launch --reconfigure`,

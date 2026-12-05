@@ -60,6 +60,23 @@ def test_server_args_compile():
     print("  OK")
 
 
+def test_tier_llm_note_respects_choice():
+    print("Testing wizard LLM size hint follows the chosen tier...")
+    # each explicit tier names itself and its own size — never the
+    # hardware-recommended one (Windows bug report: chose minimum, was
+    # shown the balanced size)
+    sizes = {}
+    for t in ("minimum", "balanced", "best"):
+        note = cli.tier_llm_note(t)
+        assert f"tier {t}" in note, (t, note)
+        sizes[t] = note
+    assert sizes["minimum"] != sizes["balanced"] != sizes["best"]
+    # auto / off fall back to the hardware suggestion, still naming a tier
+    assert "tier " in cli.tier_llm_note("auto")
+    assert "tier " in cli.tier_llm_note("off")
+    print("  OK")
+
+
 def test_chat_url_normalization():
     print("Testing chat URL normalization...")
     assert cli.chat_url("http://h:1/v1") == "http://h:1/v1/chat/completions"
@@ -206,6 +223,7 @@ if __name__ == "__main__":
     tests = [
         test_profile_roundtrip_and_perms,
         test_server_args_compile,
+        test_tier_llm_note_respects_choice,
         test_chat_url_normalization,
         test_probe_llm_absent_server,
         test_probe_llm_parses_models,

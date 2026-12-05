@@ -60,6 +60,15 @@ import tempfile
 import threading
 import time
 
+# Hugging Face's default high-throughput Xet backend (hf_xet) streams from
+# extra hosts that firewalled / proxy / certain-region networks often
+# black-hole — the download then silently retries forever, which users see as
+# "stuck downloading the model". The classic CDN path is proxy-friendly and
+# single-host, so use it by default. Export HF_HUB_DISABLE_XET=0 to re-enable
+# Xet. Must be set before huggingface_hub is imported (llm_setup does this too
+# for standalone runs).
+os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
+
 # SIGUSR1 → full thread dump to stderr (non-fatal), for hang debugging.
 # POSIX-only signal: Windows has no SIGUSR1 (import would crash the server).
 if hasattr(signal, "SIGUSR1"):

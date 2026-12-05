@@ -294,11 +294,13 @@ def chat_url(base_url: str) -> str:
     return base + "/chat/completions"
 
 
-def tier_llm_note() -> str:
-    """Human size hint for the auto-installed LLM of the suggested tier."""
+def tier_llm_note(tier: str = "auto") -> str:
+    """Human size hint for the auto-installed LLM of the *chosen* tier
+    ("auto"/"off" resolve to the hardware suggestion)."""
     try:
         import tiers
-        tier = tiers.auto_tier(tiers.detect_hardware())
+        if tier not in tiers.TIER_ORDER:
+            tier = tiers.auto_tier(tiers.detect_hardware())
         mb = tiers.bundle(tier)["slots"]["llm"].get("approx_mb") or 0
         return f"~{mb / 1000:.1f} GB, tier {tier}"
     except Exception:
@@ -388,7 +390,7 @@ def wizard(name: str = DEFAULT_PROFILE) -> dict:
         print(info("no LLM endpoint configured."))
         llm_auto = ask_yes(
             f"Let Seconded bring its own? First launch installs llama.cpp + "
-            f"a local LLM for your hardware ({tier_llm_note()}) — one-time "
+            f"a local LLM ({tier_llm_note(tier)}) — one-time "
             "download, nothing leaves the machine afterwards.", True)
         if not llm_auto:
             print(warn("no LLM — summaries and translation stay disabled "
@@ -760,6 +762,21 @@ def doctor_checks(p: "dict | None") -> "list[Check]":
                             "" if free_gb > 10 else "models + recordings want ~10-20 GB headroom"))
     except OSError:
         pass
+    # first-run model downloads stall silently when the sources are
+    # unreachable — say so here, where we can name the fix
+    hf = (os.environ.get("HF_ENDPOINT") or "https://huggingface.co").rstrip("/")
+    fix = ("behind a proxy? export HTTPS_PROXY=… ; huggingface.co unreachable "
+           "from your network? export HF_ENDPOINT=https://hf-mirror.com "
+           "(mirror) and retry")
+    for label, url in ((f"models: {hf}", hf + "/api/models/gpt2"),
+                       ("models: api.github.com", "https://api.github.com")):
+        try:
+            status, _ = http_get(url, timeout=6)
+            checks.append(Check("ok", label, f"reachable (HTTP {status})"))
+        except Exception:
+            checks.append(Check("warn", label,
+                                "unreachable — first-run model downloads "
+                                "will stall", fix))
     return checks
 
 

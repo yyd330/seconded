@@ -8,7 +8,9 @@ map; prose lives in README.md (English) and docs/.
 
 - **No cloud calls.** The only network traffic is (a) the user's own
   OpenAI-compatible LLM endpoint, (b) first-run model downloads from
-  Hugging Face, (c) the LAN between the server and the user's own devices.
+  Hugging Face — plus the llama.cpp runtime binary from GitHub releases when
+  the LLM slot auto-sets itself up (`--llm-install off` disables), (c) the LAN
+  between the server and the user's own devices.
 - **Enrollment is consent.** Dubbing can only use voice profiles created
   with an explicit consent checkbox (`voices.py`, `dubbable_profiles()`).
 - `cli.py` is **stdlib-only** (runs before/in spite of a broken install).
@@ -34,10 +36,11 @@ python cli.py doctor            # environment diagnostics
 | `server.py` | Flask routes, SSE (`/events`), session state machine (`idle→live→finalizing→done`), upload+ffmpeg, final pass orchestration, HTTPS boot (mkcert/openssl), auth token gate |
 | `cli.py` | `seconded launch/stop/status/doctor`, profiles → server flags |
 | `asr_engine.py` | offline ASR abstraction: `qwen` (Qwen3-ASR+ForcedAligner) / `faster-whisper`; long-audio chunking ≤45 s with timestamp merge |
-| `live.py` | streaming lane: VAD micro-segments → sherpa-onnx zipformer (or fallback) → online speaker centroids; `ScriptedLiveBackend` for tests |
+| `live.py` | streaming lane: VAD micro-segments → hybrid two-speed ASR (sherpa zipformer partials + faster-whisper commit lane; falls back to whisper-live/sherpa), online speaker centroids; `ScriptedLiveBackend` for tests |
 | `diarize.py` | silero-VAD regions → ECAPA embeddings → agglomerative clustering, silhouette k selection |
 | `summarize.py` | prompt builders (8 templates × 3 lengths × N output languages incl. zh-TW), chunk + context-overflow retry, thinking-suppression payloads |
 | `translate.py` `translator.py` | resident streaming translation (sentence-buffered), llama-server launcher (`--ctx-size` 16 K, `-ngl 99`) |
+| `llm_setup.py` | never-skip LLM slot: adopt a local OpenAI server, else install llama.cpp (GitHub release, sha256-verified) + tier GGUF and run a managed llama-server |
 | `tts.py` `voices.py` | Kokoro int8 dubbing (sherpa-onnx) / enrolled voice profiles, consent, monotonic sids, path-traversal-guarded slugs |
 | `tiers.py` | model bundles per hardware tier (auto/minimum/balanced/best), license registry → NOTICES.md |
 | `report.py` | md/pdf/vtt renderers (CJK-safe) |
@@ -55,15 +58,17 @@ python cli.py doctor            # environment diagnostics
 - Meetings: `~/.local/share/seconded/meetings/<dir>/` →
   `audio.wav transcript.{txt,vtt} summary.md meta.json`
 - Profiles: `~/.config/seconded/profiles/*.json` (0600; compile → flags only)
-- Models: `~/.cache/huggingface/` + `~/.cache/seconded/models/`
+- Models: `~/.cache/huggingface/` + `~/.cache/seconded/models/` (auto-setup
+  LLM: GGUF in `models/llm/`, llama.cpp runtime in `~/.cache/seconded/llama/`)
 - Voice profiles: `~/.local/share/seconded/voices/` (env `SECONDED_VOICES_DIR`)
 
 ## Env / flags
 
 `server.py --help` lists flags; each has an env alias
 (`ASR_BACKEND, ASR_MODEL, ASR_DEVICE, SUMMARY_API_URL, SUMMARY_MODEL,
-SUMMARIZE_MAX_CHARS, SECONDED_TIER, SECONDED_LIVE_BACKEND, SECONDED_TTS_BACKEND,
-SECONDED_LLM_URL, SECONDED_LLM_CTX, SECONDED_TOKEN, DIAR_BACKEND,
+SUMMARIZE_MAX_CHARS, SECONDED_TIER, SECONDED_LIVE_BACKEND, LIVE_ASR_MODEL,
+LIVE_COMMIT_MODEL, LIVE_ASR_LANGUAGE, SECONDED_TTS_BACKEND, SECONDED_LLM_URL,
+SECONDED_LLM_INSTALL, SECONDED_LLM_CTX, SECONDED_TOKEN, DIAR_BACKEND,
 MEETINGS_OUTPUT_DIR, …`). Precedence: flag > env > default.
 
 ## Test entry points
@@ -77,4 +82,6 @@ compileall + node --check).
 
 Session buffers grow with total transcribed audio (restart long-lived
 servers); diarization under heavy overlap degrades; PDF export unsupported
-on Windows; live lane needs `sherpa-onnx` installed (else ~45 s block lane).
+on Windows; live lane degrades by availability — hybrid → whisper-live
+(dedicated per-utterance whisper, no partials) → sherpa streaming → classic
+~45 s block lane.

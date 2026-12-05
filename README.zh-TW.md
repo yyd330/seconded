@@ -18,7 +18,7 @@
 
 ## 運作原理
 - **擷取：** 透過 HTTPS 使用瀏覽器麥克風（`getUserMedia`）；亦可透過螢幕分享在瀏覽器內混合*麥克風 + 系統音訊*（Chrome 141+）。或上傳任何音訊/視訊檔案。
-- **語音辨識（可插拔）：** 預設 **Qwen3-ASR 1.7B** 執行於 CPU（約 5 GB 記憶體，多語言，透過 ForcedAligner 提供單字級時間戳）— 不佔用您的 GPU。備選後端：**faster-whisper**（任何 Whisper/CT2 模型：`large-v3`、`distil-*`、量化倉庫）。轉寫在**會議進行中增量執行**（約 45 秒一塊，每塊僅轉寫一次並重複使用為即時字幕），因此長會結束後只需等待最後一塊 + 說話者分離 + 摘要，不必重轉整場錄音。
+- **語音辨識（可插拔）：** 預設 **Qwen3-ASR 1.7B** 執行於 CPU（約 5 GB 記憶體，多語言，透過 ForcedAligner 提供單字級時間戳）— 不佔用您的 GPU。備選後端：**faster-whisper**（任何 Whisper/CT2 模型：`large-v3`、`distil-*`、量化倉庫）。轉寫在**會議進行中增量執行**，即時字幕就是真實轉錄（串流通道用 Whisper 提交模型逐句定稿；退回模式約 45 秒一塊），因此長會結束後只需等待剩餘尾部 + 說話者分離 + 摘要，不必重轉整場錄音。
 - **說話者分離：** silero 語音活動偵測 + SpeechBrain ECAPA-TDNN 多語言聲紋嵌入 + 自動估計說話者數量的聚類（非致命；失敗時回退為單一說話者）。
 - **摘要（可插拔）：** 任何 **OpenAI 相容本地 API**（LM Studio、llama.cpp、vLLM、Strata、Ollama 的 `/v1` 等）。以會議的主導語言撰寫（20+ 種語言；見下文*語言*）。
 - **即時翻譯（選配）：** 在實況會議中點擊 **🌐 開始翻譯**，每個轉錄完成的語音區塊都會被翻譯到*您*選擇的語言（19 種目標語言；發言語種自動辨識或手動指定），使用同一個本地大模型後端 — 不經過雲端。每位與會者都在自己的裝置上翻譯；可選的**朗讀**開關會用瀏覽器的離線語音合成把譯文讀出來。已結束的會議也可以在會話檢視中整體翻譯。
@@ -174,7 +174,7 @@ python server.py --asr-backend faster-whisper --asr-model large-v3 \
 python server.py --asr-backend faster-whisper \
     --asr-model deepdml/faster-whisper-large-v3-turbo-ct2
 ```
-摘要後端：將 `--summary-url` 指向**任何** OpenAI 相容伺服器 — LM Studio（`:1234`）、llama.cpp server、vLLM、Strata、Ollama（`/v1`）等。指向 LM Studio（1234 連接埠）時會透過 `lms` 自動載入指定模型；其他後端需確保模型已常駐（未載入時會給出清晰錯誤訊息）。支援推理模型：`content` 為空時使用 `reasoning_content`。
+摘要後端：將 `--summary-url` 指向**任何** OpenAI 相容伺服器 — LM Studio（`:1234`）、llama.cpp server、vLLM、Strata、Ollama（`/v1`）等。指向 LM Studio（1234 連接埠）時會透過 `lms` 自動載入指定模型；其他後端需確保模型已常駐（未載入時會給出清晰錯誤訊息）。支援推理模型：`content` 為空時使用 `reasoning_content`。**什麼都沒設定也絕不跳過：**伺服器會先在本機埠探索並接管已執行的 LM Studio / Ollama / llama-server；真的找不到時，首次啟動會自動安裝 llama.cpp + 適用硬體級別的 GGUF（一次性下載，`--llm-install off` 可關閉），並常駐一個 `llama-server` 供摘要與即時翻譯使用。
 
 ## 效能（預設模型、CPU ASR 實測）
 | 步驟 | 速度 |
@@ -186,10 +186,10 @@ python server.py --asr-backend faster-whisper \
 一場 84 分鐘的會議先前需要約 95 分鐘的會後轉錄；啟用增量轉錄後，同一場會議在最後一塊轉錄完成後數秒即結束（另加說話者分離與摘要）。長音訊自動切分為 ≤45 秒片段 — Qwen3-ASR 單次呼叫超過約 70 秒會靜默退化，因此 qwen 後端總是在低能量邊界切分長音訊，並把單字時間戳合併回全域時間。faster-whisper 原生支援長音訊（VAD 過濾，無需切分）。
 
 ## 說明 / 已知限制
-- 即時字幕**就是**正式轉錄：每塊僅轉錄一次，最終管線直接重複使用（不再有單獨的低品質預覽轉錄）。
+- 即時字幕**就是**正式轉錄，絕非低品質預覽：退回塊模式下每塊僅轉寫一次並由最終管線重複使用；串流通道由即時提交模型（真正的 Whisper，依級別縮放）逐句定稿，最終由會後精確轉錄取代。
 - 說話者分離品質取決於音訊分離程度；重疊發言可能標錯。單一說話者會議天然準確。
-- 摘要器透過 `SUMMARY_API_URL` 指向的後端運作（見上文*模型選擇*）。
-- 模型首次下載後快取於 `~/.cache/huggingface/`。
+- 摘要器透過 `SUMMARY_API_URL` 指向的後端運作（見上文*模型選擇*）；什麼都沒設定時會自動拉起（接管本機伺服器，或首次安裝 llama.cpp + 級別 GGUF），除非 `--llm-install off`。
+- 模型首次下載後快取於 `~/.cache/huggingface/`；自動安裝的 LLM 元件位於 `~/.cache/seconded/models/llm/`（GGUF）與 `~/.cache/seconded/llama/`（執行期）。
 
 ## 安全性 — 暴露前必讀
 Seconded 預設**不啟用認證** — 在您自己的可信區域網路裡這正是設計初衷：開啟頁面就能錄音。如果您的網路可被他人存取，請啟用共用存取令牌：

@@ -66,14 +66,19 @@ point `--summary-url` at a bigger-context server or set `SUMMARIZE_MAX_CHARS=200
 
 **Summary never arrives / “Cannot connect to summary backend”**
 Your LLM endpoint is down or wrong. `seconded doctor` probes it and lists the
-models it sees; `seconded launch --reconfigure` fixes the profile.
+models it sees; `seconded launch --reconfigure` fixes the profile. With
+nothing configured and `--llm-install auto` (the default), the server brings
+its own LLM up — check `GET /api/state` → `models.llm_setup` (and the
+`llm setup:` log lines) for the download/launch progress.
 
 **Live translation says it can't reach the backend (or stops on its own)**
 Translation and summaries share your LLM endpoint — if it isn't running, the
-toggle now refuses with a `cannot reach … start your LLM server` message
-instead of failing silently mid-meeting, and translation auto-pauses after a
-run of failures. Start LM Studio / Ollama / `llama-server` (or install a
-LaunchAgent so it starts at login), then switch it back on. `seconded doctor`
+toggle refuses with a `cannot reach …` message instead of failing silently
+mid-meeting, and translation auto-pauses after a run of failures. With the
+default `--llm-install auto` a local llama.cpp + tier model is being set up
+in the background the first time (the message says so — the model download is
+~1.3–5.7 GB, one time; then it comes back with the meeting). Start LM Studio /
+Ollama / `llama-server` yourself to use your own instead. `seconded doctor`
 shows the models it can see right now.
 
 **Live translation is slow, one block fills with repeated words, or the dubbed voice stutters**
@@ -105,10 +110,19 @@ PATH is picked up.
 ## Live real-time mode
 
 **No live subtitles during the meeting**
-Live subtitles are on by default (`--live-backend auto`). If the log says
-`live ASR ... needs the sherpa-onnx package`, install it:
-`pip install sherpa-onnx` (or the model download failed offline). The classic
-fallback (`--live-backend off`) still shows subtitles per ~45 s block.
+Live subtitles are on by default (`--live-backend auto` picks the best lane:
+`hybrid` → `whisper-live` → `sherpa`). If the startup log says
+`Live ASR lane: off`, the server's environment has neither `sherpa-onnx` nor
+`faster-whisper` — install both for the full experience
+(`pip install sherpa-onnx faster-whisper`). With `--live-backend off` (or no
+package at all) the classic fallback still shows subtitles per ~45 s block.
+
+**Live text garbled in a non-zh/en meeting**
+Only the scrolling *partials* come from the zh+en streaming model; in the
+default hybrid lane they are hidden once the commit lane detects another
+language, and the committed line (real Whisper, any language) arrives about a
+second after each sentence. If you pinned `--live-backend sherpa`, switch back
+to `auto` — the streaming model alone only handles zh+en.
 
 **Dubbed voice silent**
 🔊 playback is per-device and off by default (autoplay policies). Click 🔊,

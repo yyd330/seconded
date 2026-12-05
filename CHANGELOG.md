@@ -6,6 +6,45 @@ versions follow [SemVer](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+- **The LLM slot never silently sits out.** With no `--summary-url`/`--llm-url`
+  configured and nothing answering on the local ports, the server now brings
+  its own LLM up in the background (`llm_setup.py`): it adopts any running
+  LM Studio / Ollama / llama.cpp server, otherwise it installs the official
+  prebuilt llama.cpp runtime for the platform (GitHub release, sha256
+  verified) and downloads the active tier's GGUF (Qwen3.5 Q4_K_M: 2B
+  Minimum / 4B Balanced / 9B Best, Apache-2.0), then runs a resident
+  `llama-server` and wires the summary + translation slots to it. Progress
+  rides the status line and `GET /api/state → models.llm_setup`; the wizard
+  offers the same choice up front. Opt out per server
+  (`--llm-install off` / `SECONDED_LLM_INSTALL`) or per profile
+  (`llm_auto: false`). SIGTERM now tears the managed child down too.
+
+### Changed
+- **Live transcript quality (issue #2 live-quality review): the live lane is
+  now two-speed (`hybrid`, the new default).** The 2023 streaming zipformer
+  now only paints the fast partials; a per-tier multilingual Whisper commit
+  lane (faster-whisper base / small / large-v3-turbo; MPS on Apple Silicon,
+  where CT2 int8 is slower than float) re-listens to every finished utterance
+  and produces the committed text that the utterance log, the live
+  translation and the dubbing build on. Committed utterances arrive ≈0.9 s
+  after end-of-speech (measured, Balanced), with punctuation and stable
+  language detection — meetings in any Whisper language stop turning to
+  zh+en noise. All tiers run the same lane and scale only the commit model
+  (`--live-commit-model` / `LIVE_COMMIT_MODEL`).
+- Live translation now receives **whole sentences**: `UtteranceGrouper`
+  coalesces VAD micro-fragments (cuts at ~0.5 s pauses) before the
+  interpreter model sees them, which is what had been making the dubbed
+  voice drift into nonsense.
+- Availability ladder for `--live-backend auto`: hybrid → `whisper-live`
+  (dedicated per-utterance whisper commits, no partials) → sherpa streaming →
+  classic ~45 s block lane — instead of sherpa-or-nothing.
+- Off-language partials are gated off once the commit lane detects a language
+  outside the zh+en streaming model's coverage; the interpreter prompt no
+  longer lets small models "finish" the speaker's sentence.
+- `live.py` backends registry gains `hybrid` and `whisper-live`;
+  `GET /api/live` reports the detected `language`.
+
 ### Fixed
 - Live translation latency & degenerate output: small models that slipped
   into hidden "thinking" mode or a repetition loop produced multi-second

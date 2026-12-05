@@ -36,6 +36,82 @@ def test_sentence_splitter():
     print("  OK")
 
 
+# ------------------------------------------------------------------ grouper
+
+def test_utterance_grouper():
+    print("Testing utterance grouper (no fragments to the translator)...")
+    out = []
+    g = translator.UtteranceGrouper(sink=out.append, max_gap=0.15)
+
+    # complete sentences pass straight through
+    g.feed({"text": "Hello there.", "start": 0.0, "speaker": 0})
+    assert len(out) == 1 and out[0]["text"] == "Hello there.", out
+    assert "grouped" not in out[0]
+
+    # fragments coalesce until the sentence closes
+    g.feed({"text": "so the thing", "start": 1.0, "speaker": 0})
+    g.feed({"text": "with the widgets", "start": 1.4, "speaker": 0})
+    assert len(out) == 1, out
+    g.feed({"text": "ships tuesday.", "start": 1.8, "speaker": 0})
+    assert len(out) == 2, out
+    assert out[1]["text"] == "so the thing with the widgets ships tuesday."
+    assert out[1]["start"] == 1.0 and out[1]["grouped"] == 3
+
+    # CJK: no spaces at character boundaries
+    g.feed({"text": "这个", "start": 3.0, "speaker": 0})
+    g.feed({"text": "很好。", "start": 3.2, "speaker": 0})
+    assert out[-1]["text"] == "这个很好。", out[-1]
+
+    # speaker change cuts the group immediately
+    g.feed({"text": "okay so", "start": 5.0, "speaker": 0})
+    g.feed({"text": "right, and", "start": 5.1, "speaker": 1})
+    assert len(out) == 4 and out[-1]["text"] == "okay so", out[-1]
+    assert out[-1]["speaker"] == 0
+
+    # silence releases a hanging fragment (max_gap); same-speaker
+    # continuations merge first
+    g.feed({"text": "hmm still talking", "start": 7.0, "speaker": 1})
+    deadline = time.time() + 3
+    while len(out) < 5 and time.time() < deadline:
+        time.sleep(0.05)
+    assert len(out) == 5 and out[-1]["text"] == "right, and hmm still talking", out[-1]
+    assert out[-1]["speaker"] == 1
+    g.feed({"text": "final thought", "start": 9.0, "speaker": 1})
+    g.stop()
+    assert out[-1]["text"] == "final thought", out[-1]
+    g.feed({"text": "after stop.", "start": 9.5})    # swallowed after stop
+    assert out[-1]["text"] == "final thought"
+    assert g.released == 6 and g.coalesced >= 3, (g.released, g.coalesced)
+    print("  OK")
+
+
+def test_grouper_feeds_translator_sentences():
+    print("Testing grouper -> translator pipeline...")
+    prompts, results = [], []
+
+    def fake_chat(messages, emit=None):
+        prompts.append(messages[-1]["content"])
+        out = "trad."
+        if emit:
+            emit(out)
+        return out
+
+    tr = translator.StreamingTranslator(
+        target="de", chat=fake_chat,
+        on_result=lambda utt, text, s: results.append(utt["text"]))
+    g = translator.UtteranceGrouper(sink=tr.feed, max_gap=1.0)
+    g.feed({"text": "when we", "start": 0.0, "speaker": 0})
+    g.feed({"text": "merge these words.", "start": 0.3, "speaker": 0})
+    deadline = time.time() + 5
+    while not results and time.time() < deadline:
+        time.sleep(0.05)
+    assert results == ["when we merge these words."], results
+    assert "merge these words." in prompts[0]
+    g.stop()
+    tr.stop()
+    print("  OK")
+
+
 # ------------------------------------------------------------------ translator
 
 def test_streaming_translator_context_and_results():
@@ -182,6 +258,10 @@ def test_llama_server_cmd():
     assert cmd[0] == "llama-server" and "-m" in cmd
     assert "9090" in cmd and "4096" in cmd and "slot" in cmd
     assert cmd[cmd.index("-m") + 1].startswith(os.path.expanduser("~"))
+    # managed installs (llm_setup.py) pass the binary explicitly
+    cmd = translator.llama_server_cmd("m.gguf",
+                                      binary="/c/llama/b1/llama-server")
+    assert cmd[0] == "/c/llama/b1/llama-server"
     print("  OK")
 
 
@@ -391,7 +471,8 @@ def test_translator_output_budget():
 
 
 if __name__ == "__main__":
-    for fn in [test_sentence_splitter,
+    for fn in [test_sentence_splitter, test_utterance_grouper,
+               test_grouper_feeds_translator_sentences,
                test_streaming_translator_context_and_results,
                test_translator_failure_cutoff, test_no_translation_marker,
                test_llm_slot_resolution, test_chat_stream_parses_sse,

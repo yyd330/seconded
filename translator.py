@@ -418,15 +418,18 @@ class StreamingTranslator:
 
 def llama_server_cmd(model_path: str, port: int = 8081,
                      model_name: str = "seconded-llm",
-                     ctx: int = None, threads: int = None):
+                     ctx: int = None, threads: int = None,
+                     binary: str = None):
     """llama-server argv for the resident translation/summary slot.
+    `binary` overrides the executable (managed install from llm_setup.py);
+    default "llama-server" resolved via PATH.
 
     ctx defaults to 16384 (env SECONDED_LLM_CTX): reasoning models burn the
     window on hidden thinking, and 90-min meeting summaries need ~27 K tokens
     — 4-8 K produced truncated summaries and 400s (issue #6).
     -ngl 99 offloads all layers on Metal/CUDA builds; CPU builds ignore it."""
     ctx = int(ctx or os.environ.get("SECONDED_LLM_CTX") or 16384)
-    cmd = ["llama-server", "-m", os.path.expanduser(model_path),
+    cmd = [binary or "llama-server", "-m", os.path.expanduser(model_path),
            "--host", "127.0.0.1", "--port", str(port),
            "--ctx-size", str(ctx), "--alias", model_name,
            "-ngl", "99"]
@@ -437,15 +440,18 @@ def llama_server_cmd(model_path: str, port: int = 8081,
 
 def launch_llama_server(model_path: str, port: int = 8081,
                         model_name: str = "seconded-llm",
-                        ready_timeout: int = 180):
+                        ready_timeout: int = 180,
+                        binary: str = None):
     """Start a resident llama.cpp llama-server with a GGUF and wait until it
     answers. Returns (process, chat_completions_url). Terminates with this
-    process (atexit). Requires the llama-server binary on PATH."""
+    process (atexit). Uses `binary` when given (managed install), else the
+    llama-server binary on PATH."""
     import requests
-    binary = shutil.which("llama-server")
+    binary = binary or shutil.which("llama-server")
     if not binary:
         raise RuntimeError("llama-server binary not found on PATH — install "
-                           "llama.cpp or point SECONDED_LLM_URL at an "
+                           "llama.cpp, let Seconded auto-install the LLM slot "
+                           "(default), or point SECONDED_LLM_URL at an "
                            "existing OpenAI-compatible server")
     path = os.path.expanduser(model_path)
     if not os.path.isfile(path):
@@ -453,7 +459,8 @@ def launch_llama_server(model_path: str, port: int = 8081,
     log_dir = os.path.expanduser("~/.cache/seconded")
     os.makedirs(log_dir, exist_ok=True)
     logf = open(os.path.join(log_dir, f"llama-server-{port}.log"), "ab", buffering=0)
-    proc = subprocess.Popen(llama_server_cmd(path, port, model_name),
+    proc = subprocess.Popen(llama_server_cmd(path, port, model_name,
+                                             binary=binary),
                             stdout=logf, stderr=logf)
     atexit.register(lambda: proc.poll() is None and proc.terminate())
     deadline = time.time() + ready_timeout

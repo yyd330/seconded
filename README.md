@@ -58,6 +58,12 @@ own), optionally enables HTTPS + an access token, and starts the server:
   Other devices : https://192.168.1.88:8766/   ← open this on a phone/laptop
 ```
 
+The first start then downloads that tier's models from Hugging Face — one-time,
+roughly 4 GB (minimum) up to 16 GB+ (best), with per-file progress in the
+console and on the UI status line. If a download ever stalls on a connected
+machine, `seconded doctor` names the fix
+([Troubleshooting](docs/TROUBLESHOOTING.md#setup--startup)).
+
 After that, `./seconded launch -d` starts it in the background anytime
 (`seconded status` / `stop` / `--reconfigure`; `seconded doctor` answers "why
 won't it start?" in one table). Prefer it by hand? `./setup.sh`, then
@@ -141,11 +147,11 @@ Core pipeline, in rough call order:
 |---|---|
 | `server.py` | Flask server: SSE live subtitles, stream ingest, ffmpeg upload, final pass, translation + dubbing orchestration, per-session downloads (md/pdf/vtt/wav) |
 | `asr_engine.py` | pluggable ASR: `qwen` (Qwen3-ASR + ForcedAligner) or `faster-whisper`; long-audio chunking with timestamp merge |
-| `live.py` | streaming live lane ([issue #2](https://github.com/yyd330/seconded/issues/2)): energy-VAD, two-speed partials + commit, online speaker centroids, utterance log |
+| `live.py` | streaming live lane: energy-VAD, two-speed partials + commit, online speaker centroids, utterance log |
 | `diarize.py` | diarization (ECAPA-TDNN + sklearn clustering; `resemblyzer` fallback) + the per-utterance embedder the live tracker shares |
 | `summarize.py` | summary for any OpenAI-compatible backend: 7 templates (+1 hidden alias), language detection & output rules |
-| `translate.py` `translator.py` | resident streaming translation ([issue #3](https://github.com/yyd330/seconded/issues/3)) + `llama-server` bring-up for a GGUF |
-| `tts.py` `voices.py` | server-side dubbing (Kokoro/sherpa/http) + enrolled voice profiles with consent records ([issue #4](https://github.com/yyd330/seconded/issues/4)) |
+| `translate.py` `translator.py` | resident streaming translation + `llama-server` bring-up for a GGUF |
+| `tts.py` `voices.py` | server-side dubbing (Kokoro/sherpa/http) + enrolled voice profiles with consent records |
 | `report.py` | Markdown / PDF / VTT rendering (CJK-safe fonts) |
 
 Supporting modules:
@@ -153,7 +159,7 @@ Supporting modules:
 | Module | Responsibility |
 |---|---|
 | `cli.py` | the `seconded` command — guided setup, profiles, launch/stop/status, `doctor` (stdlib-only, so it can diagnose a broken install) |
-| `tiers.py` | model bundles per hardware tier + hardware auto-detection ([issue #1](https://github.com/yyd330/seconded/issues/1)); generates `NOTICES.md` |
+| `tiers.py` | model bundles per hardware tier + hardware auto-detection; generates `NOTICES.md` |
 | `llm_setup.py` | never-skip LLM slot: adopt a local server, else install llama.cpp (sha256-verified) + the tier GGUF and run a resident `llama-server` |
 | `static/` | no-build vanilla-JS web UI (dark theme); strings in `i18n.js` (en / zh / zh-TW / es) |
 | `tests/` | unit tests, no models needed (11 files); `test_smoke.py` hits a running server |
@@ -319,7 +325,8 @@ Equivalent env vars (same defaults): `ASR_BACKEND`, `ASR_MODEL`, `ASR_ALIGNER`,
 `SECONDED_LLM_MODEL`, `LLM_MODEL_PATH`, `LLM_PORT`, `SECONDED_LLM_INSTALL`,
 `TRANSLATE_TIMEOUT`, `TRANSLATE_MAX_TOKENS`, `TRANSLATE_MAX_CONCURRENCY`,
 `SECONDED_VOICES_DIR`, `SECONDED_VOICE_MATCH`, `DIAR_BACKEND`,
-`MEETINGS_OUTPUT_DIR`, `SECONDED_LLM_CTX`, `SECONDED_CACHE_DIR`.
+`MEETINGS_OUTPUT_DIR`, `SECONDED_LLM_CTX`, `SECONDED_CACHE_DIR`
+(+ upstream `HF_ENDPOINT`/`HTTPS_PROXY`, honored by all model downloads).
 (`LM_STUDIO_URL` / `LM_STUDIO_MODEL` / `LM_STUDIO_TIMEOUT` / `LM_STUDIO_BIN` still
 work as legacy aliases.)
 
@@ -355,7 +362,7 @@ switchable — see [Server flags](#server-flags-serverpy) for the knobs._
 
 ## Model tiers
 
-Design: [issue #1](https://github.com/yyd330/seconded/issues/1). Three hardware-scaled
+Three hardware-scaled
 model bundles — ⚡ Minimum (~4 GB), ⚖️ Balanced (~7 GB,
 recommended), 👑 Best (16 GB+/GPU) — are registered in `tiers.py`, together with
 their license bookkeeping (`NOTICES.md`, regenerate with `python tiers.py`).
@@ -407,7 +414,7 @@ same live lane and differ in commit-model size — see *Model tiers*.
 
 ## Streaming live transcript
 
-Design: [issue #2](https://github.com/yyd330/seconded/issues/2). The live lane is
+The live lane is
 **two-speed**, because a fast partial and an accurate
 committed sentence are different jobs:
 
@@ -456,7 +463,7 @@ unaffected. Unit tests cover the pipeline with scripted backends.
 ## Translated text + dubbed voice
 
 With the streaming pipeline on, **live translation switches to per-utterance
-streaming** (issue #3; no flag needed — start translating in the UI): a resident LLM
+streaming** (no flag needed — start translating in the UI): a resident LLM
 request per sentence (micro-utterances are coalesced into sentence units
 first, so the interpreter never works on dangling fragments) carries the last
 few source→target pairs as context (consistent names/terms), decodes with SSE
@@ -472,7 +479,7 @@ audio at all and fall back to their browser's built-in voice, exactly as
 before.
 
 ```bash
-# translation slot on its own fast local server (issue #1 Custom/Advanced):
+# translation slot on its own fast local server (custom / advanced):
 python server.py --live-backend auto \
     --llm-url http://localhost:8081/v1/chat/completions --llm-model qwen3-4b
 # ...or boot a GGUF right here (a llama-server binary is used — on PATH or
@@ -492,7 +499,6 @@ report the running numbers.
 
 ## Voice profiles + consent
 
-Design: [issue #4](https://github.com/yyd330/seconded/issues/4).
 **Hard rule: dubbing never clones a voice on the fly.** A session speaker's
 dubbed sentences only ever use a *pre-enrolled* voice profile — the enrollment
 recording (or an explicitly confirmed harvest from the person's own past
@@ -546,7 +552,10 @@ faster-whisper handles long audio natively (VAD-filtered, no splitting).
   tier GGUF installed once) unless `--llm-install off`.
 - Models are cached in `~/.cache/huggingface/` after first download; auto-installed
   LLM pieces land in `~/.cache/seconded/models/llm/` (GGUF) and
-  `~/.cache/seconded/llama/` (runtime) — delete either to reset.
+  `~/.cache/seconded/llama/` (runtime) — delete either to reset. If first-run
+  downloads stall on a connected machine, see
+  [Troubleshooting](docs/TROUBLESHOOTING.md#setup--startup) — `HF_ENDPOINT`
+  (mirror) and `HTTPS_PROXY` are honored by every download.
 - Long-lived processes slowly grow memory in proportion to total audio transcribed
   (raw buffers held per session) — restart the server after many hours of continuous
   live capture; finished-meeting files on disk are unaffected.

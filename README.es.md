@@ -68,14 +68,14 @@ Notas:
 - `server.py` — servidor Flask: subtítulos SSE en vivo, ingesta de audio, subida de archivos (extracción de audio con ffmpeg), pipeline final, orquestación de traducción + doblaje en vivo, descargas por sesión (md/pdf/vtt/wav)
 - `asr_engine.py` — backends ASR intercambiables: `qwen` (Qwen3-ASR + ForcedAligner) y `faster-whisper` (cualquier modelo Whisper/CT2), misma API, elegidos por variable de entorno o bandera
 - `diarize.py` — diariización de hablantes (embeddings ECAPA-TDNN + agrupamiento sklearn; `--diar-backend resemblyzer` para una alternativa ligera centrada en inglés) + los extractores de voz por enunciado que comparte el canal en vivo
-- `live.py` — pipeline en vivo por streaming (issue #2): microsegmentación por energía (VAD), canal a dos velocidades (híbrido = parciales en streaming + confirmaciones Whisper), centroides de hablantes en línea, registro de enunciados
+- `live.py` — pipeline en vivo por streaming: microsegmentación por energía (VAD), canal a dos velocidades (híbrido = parciales en streaming + confirmaciones Whisper), centroides de hablantes en línea, registro de enunciados
 - `summarize.py` — generador de resúmenes para cualquier backend compatible con OpenAI: 7 plantillas visibles (+1 alias oculto heredado), detección de idioma y reglas de idioma de salida
 - `report.py` — renderizado Markdown/PDF de transcripción + resumen (fuentes seguras para CJK)
-- `tiers.py` — registro de paquetes de modelos por nivel de hardware + autodetección ([issue #1](https://github.com/yyd330/seconded/issues/1)); también genera `NOTICES.md` (licencias de modelos)
-- `translator.py` — traductor residente por streaming (issue #3): contexto deslizante, decodificación en streaming, división por frases; opcionalmente levanta un `llama-server` para un GGUF en el espacio LLM
+- `tiers.py` — registro de paquetes de modelos por nivel de hardware + autodetección; también genera `NOTICES.md` (licencias de modelos)
+- `translator.py` — traductor residente por streaming: contexto deslizante, decodificación en streaming, división por frases; opcionalmente levanta un `llama-server` para un GGUF en el espacio LLM
 - `llm_setup.py` — el espacio LLM nunca queda fuera: adopta un servidor local en marcha o, si no hay ninguno, instala llama.cpp (release de GitHub, verificado con sha256) + el GGUF del nivel y ejecuta un `llama-server` residente (`--llm-install`, `SECONDED_LLM_INSTALL`)
-- `tts.py` — backends TTS del servidor (issue #3): voces offline sherpa-onnx, cualquier endpoint `/v1/audio/speech` compatible con OpenAI, tonos de prueba deterministas
-- `voices.py` — perfiles de voz preinscritos + registros de consentimiento (issue #4): clips de inscripción, coincidencia de embeddings, selección de voz de doblaje
+- `tts.py` — backends TTS del servidor: voces offline sherpa-onnx, cualquier endpoint `/v1/audio/speech` compatible con OpenAI, tonos de prueba deterministas
+- `voices.py` — perfiles de voz preinscritos + registros de consentimiento: clips de inscripción, coincidencia de embeddings, selección de voz de doblaje
 - `static/index.html` — la interfaz web (tema oscuro): subtítulos en vivo, controles de captura, subidas, historial de sesiones, descargas
 - `static/i18n.js` — traducciones de la interfaz (English / 简体中文 / 繁體中文 / Español)
 - `tests/` — pruebas unitarias (sin modelos): `test_summarize.py`, `test_auth.py`, `test_session.py`, `test_live.py`, `test_translator.py`, `test_voices.py`, `test_tiers.py`, `test_llm_setup.py`, `test_asr_join.py`, `test_translate.py`, `test_report.py`, `test_cli.py`; `test_smoke.py` contra un servidor en marcha
@@ -88,6 +88,8 @@ Notas:
                       # Windows: .\seconded.ps1
 # Después: seconded launch (-d en segundo plano) · status · stop · doctor · --reconfigure
 ```
+
+El primer arranque descarga el paquete de modelos del nivel elegido desde Hugging Face — una sola vez, entre ~4 GB (minimum) y 16 GB+ (best), con progreso por archivo en la consola y en la línea de estado de la interfaz. Si la descarga se atasca en un equipo con conexión, `seconded doctor` dice por qué (proxy / espejo `HF_ENDPOINT`): [solución de problemas](docs/TROUBLESHOOTING.md#setup--startup).
 Manual:
 ```bash
 ./setup.sh                        # venv + dependencias (primera ejecución: los modelos se descargan bajo demanda)
@@ -225,7 +227,7 @@ python server.py --asr-backend faster-whisper \
 ```
 Backends de resumen: apunta `--summary-url` a **cualquier** servidor compatible con OpenAI — LM Studio (`:1234`), llama.cpp server, vLLM, Strata, Ollama (`/v1`), etc. Cuando apunta a LM Studio (puerto 1234) el modelo fijado se carga automáticamente con `lms`; los demás backends deben tener el modelo ya residente (se lanza un error claro si no). Los modelos de razonamiento están soportados: se usa `reasoning_content` cuando `content` viene vacío. **Y sin nada configurado no se omite nada:** el servidor descubre y adopta cualquier LM Studio / Ollama / llama-server local en ejecución; si no encuentra nada, la primera vez instala llama.cpp + el GGUF del nivel de hardware (descarga única; `--llm-install off` lo desactiva) y mantiene un `llama-server` residente para el resumen y la traducción en vivo.
 
-### Niveles de modelos (diseño: [issue #1](https://github.com/yyd330/seconded/issues/1))
+### Niveles de modelos
 
 Tres paquetes de modelos escalados al hardware — ⚡ Minimum (~4 GB), ⚖️ Balanced (~7 GB, recomendado), 👑 Best (16 GB+/GPU) — registrados en `tiers.py` con su contabilidad de licencias (`NOTICES.md`, se regenera con `python tiers.py`). El arranque sondea RAM/GPU/núcleos y registra el nivel sugerido; `GET /api/tiers` sirve el registro completo.
 
@@ -242,7 +244,7 @@ Con los dos paquetes opcionales instalados (`sherpa-onnx` + `faster-whisper`), u
 
 ### Voz doblada + perfiles de voz (consentimiento)
 
-Las frases traducidas se **sintetizan en el servidor** por defecto (voz Kokoro int8 zh+en, descarga única) y llegan como clips WAV a quien pulse 🔊; la voz del navegador es la alternativa. **Regla estricta: el doblaje nunca clona una voz sobre la marcha** — solo perfiles *preinscritos con consentimiento explícito* (`voices.py`, issue #4) pueden vincularse a un hablante; el resto usa la voz estándar. Los registros de consentimiento conviven con los embeddings en `~/.local/share/seconded/voices/`, nunca salen de la máquina.
+Las frases traducidas se **sintetizan en el servidor** por defecto (voz Kokoro int8 zh+en, descarga única) y llegan como clips WAV a quien pulse 🔊; la voz del navegador es la alternativa. **Regla estricta: el doblaje nunca clona una voz sobre la marcha** — solo perfiles *preinscritos con consentimiento explícito* (`voices.py`) pueden vincularse a un hablante; el resto usa la voz estándar. Los registros de consentimiento conviven con los embeddings en `~/.local/share/seconded/voices/`, nunca salen de la máquina.
 
 (El detalle completo del canal en vivo a dos velocidades, el presupuesto de latencia y la API de perfiles de voz está en [English](README.md).)
 

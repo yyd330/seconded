@@ -1,0 +1,64 @@
+/*
+Seconded — local meeting transcription & summarization
+Copyright (C) 2026 Seconded contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+*/
+/* Caption screen: projector/TV kiosk and the phone "join" view. Designed for
+ * readability at a distance — huge type, high contrast, no chrome. */
+html, body { height:100%; }
+body { overflow:hidden; display:flex; flex-direction:column; }
+
+.cap-top { display:flex; align-items:center; gap:10px; padding:10px 22px; flex:none;
+           font-size:13px; color:var(--dim); }
+.cap-dot { width:10px; height:10px; border-radius:50%; background:#4a5570; flex:none; }
+.cap-dot.on { background:var(--green); }
+.cap-dot.paused { background:var(--amber); }
+.cap-dot.off { background:var(--red); }
+.cap-badge { padding:3px 10px; border-radius:99px; background:var(--panel2); font-weight:700; }
+.cap-badge.paused { color:var(--amber); }
+.cap-spacer { flex:1; }
+.cap-lang { font-weight:700; color:var(--fg); white-space:nowrap; }
+
+.cap-main { flex:1; display:flex; flex-direction:column; justify-content:flex-end;
+            padding:2vh 5vw 6vh; gap:2.6vh; overflow:hidden; }
+.cap-src { flex:none; min-height:1.4em; color:var(--dim); font-size:clamp(16px, 2.4vw, 30px);
+           max-height:14vh; overflow:hidden; display:flex; flex-direction:column; justify-content:flex-end; }
+.cap-line { animation:capin .25s ease; }
+.cap-line.cur { font-size:clamp(26px, 5.2vw, 72px); font-weight:650; line-height:1.28; }
+.cap-line.prev1 { font-size:clamp(20px, 3.6vw, 48px); opacity:.5; }
+.cap-line.prev2 { font-size:clamp(18px, 3vw, 40px); opacity:.28; }
+.cap-line .spk { font-size:.42em; font-weight:800; color:var(--accent); vertical-align:.35em;
+                 margin-right:.45em; letter-spacing:.5px; }
+@keyframes capin { from{opacity:0; transform:translateY(10px);} to{opacity:1; transform:none;} }
+
+.cap-wait { margin:auto; text-align:center; color:var(--dim); font-size:clamp(17px, 2.6vw, 30px);
+            display:flex; flex-direction:column; gap:14px; align-items:center; }
+.cap-wait .dots::after { content:'…'; animation:blink 1.6s infinite; }
+@keyframes blink { 50%{opacity:.2} }
+.cap-offline { color:var(--red); }
+
+/* language picker (join) */
+.pick { margin:auto; padding:5vh 6vw; text-align:center; width:100%; max-width:900px; }
+.pick h1 { font-size:clamp(24px, 5vw, 44px); margin:0 0 8px; }
+.pick p { color:var(--dim); margin:0 0 4vh; font-size:clamp(14px,2vw,18px); }
+.pick-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(190px,1fr)); gap:14px; }
+.pick-grid button { font-size:clamp(16px, 2.2vw, 21px); padding:18px 12px; border-radius:14px; }
+.pick-src { margin-top:4vh; font-size:14px; display:flex; gap:16px; justify-content:center; align-items:center; }
+.pick-src a { color:var(--dim); }

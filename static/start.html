@@ -1,0 +1,75 @@
+<!--
+Seconded — local meeting transcription & summarization
+Copyright (C) 2026 Seconded contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+-->
+<!doctype html>
+<!-- Start page (/welcome): pick the scenario for this room. Deliberately
+     light: no models load here, every card is a plain link to the console. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Seconded — what's today?</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎙️</text></svg>">
+<link rel="stylesheet" href="static/css/tokens.css">
+<style>
+  body { min-height:100vh; display:flex; flex-direction:column; }
+  .wrap { margin:auto; width:100%; max-width:980px; padding:6vh 5vw; }
+  .brand { display:flex; align-items:center; gap:14px; margin-bottom:8px; }
+  .brand .logo { width:44px; height:44px; border-radius:12px;
+    background:linear-gradient(135deg,var(--accent),var(--accent2)); display:flex; align-items:center; justify-content:center; font-size:22px; }
+  .brand h1 { font-size:22px; margin:0; }
+  .sub { color:var(--dim); margin:0 0 34px; font-size:15px; }
+  .resume { display:flex; gap:12px; align-items:center; background:var(--panel); border:1px solid #1f4d38;
+            border-radius:12px; padding:12px 16px; margin-bottom:22px; }
+  .resume .dot { width:10px; height:10px; border-radius:50%; background:var(--green); flex:none; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(260px,1fr)); gap:16px; }
+  a.scard { display:block; text-decoration:none; color:inherit; background:var(--panel);
+    border:1px solid var(--line); border-radius:16px; padding:22px 22px 18px; transition:.15s; }
+  a.scard:hover { border-color:var(--accent); transform:translateY(-2px); }
+  a.scard .ico { font-size:30px; }
+  a.scard h2 { margin:10px 0 4px; font-size:17px; }
+  a.scard p { margin:0; color:var(--dim); font-size:13px; min-height:34px; }
+  .foot { margin-top:34px; display:flex; gap:18px; flex-wrap:wrap; align-items:center;
+          font-size:12.5px; color:var(--dim); }
+  .foot .models { flex:1; min-width:200px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="brand"><div class="logo">🎙</div><h1>Seconded</h1></div>
+  <p class="sub" data-i18n="start_sub">What are you running today? Everything is transcribed and translated on this computer — nothing leaves the room.</p>
+  <div class="resume" id="resume" style="display:none">
+    <div class="dot"></div>
+    <span id="resume-txt"></span>
+    <a class="btn" id="resume-link" href="/" data-i18n="start_resume">→ Open the running session</a>
+  </div>
+  <div class="grid" id="grid"></div>
+  <div class="foot">
+    <span class="models" id="models"></span>
+    <a href="/captions" data-i18n="start_captions">Caption screen</a>
+    <a href="/" data-i18n="start_plain">Skip — plain console</a>
+  </div>
+</div>
+<script src="static/i18n.js"></script>
+<script type="module" src="static/js/views/start.js"></script>
+</body>
+</html>

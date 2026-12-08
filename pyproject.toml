@@ -52,6 +52,8 @@ dependencies = [
 [project.optional-dependencies]
 # needs system pango/cairo; PDF export is not supported on Windows
 pdf = ["weasyprint>=60.0"]
+# share-dialog QR codes (/api/qr); plain links shown without it
+qr = ["segno>=1.6"]
 
 [project.scripts]
 seconded = "cli:main"
@@ -60,4 +62,5 @@ seconded = "cli:main"
 py-modules = [
     "cli", "server", "summarize", "translate", "translator", "live",
     "diarize", "voices", "tts", "tiers", "asr_engine", "report",
+    "scenarios", "llm_setup",
 ]

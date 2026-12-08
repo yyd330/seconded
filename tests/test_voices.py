@@ -231,7 +231,9 @@ def test_dubbing_uses_enrolled_voice():
     try:
         server._reuse_session()
         server.session.status = "live"
-        server.session.tts_enabled = True
+        # dubbing is per-target now: enable it for Spanish specifically
+        server.session.tts_targets = {"es"}
+        server._sync_tts_enabled()
         sid = voices.list_profiles()[0]["sid"]
 
         server._match_speaker_voice(0, freq_embedder(tone(2.0, 300)))
@@ -239,18 +241,23 @@ def test_dubbing_uses_enrolled_voice():
         server._match_speaker_voice(1, freq_embedder(tone(2.0, 900)))  # unknown
         assert 1 not in server.session.speaker_voices
 
-        server._on_live_sentence("Hola a todos", {"start": 1.0, "speaker": 0})
-        server._on_live_sentence("Hola otro", {"start": 2.0, "speaker": 1})
+        server._on_live_sentence("Hola a todos", {"start": 1.0, "speaker": 0}, "es")
+        server._on_live_sentence("Hola otro", {"start": 2.0, "speaker": 1}, "es")
+        # a sentence for a language nobody dubbed: nothing must be synthesized
+        server._on_live_sentence("Bonjour", {"start": 3.0, "speaker": 0}, "fr")
         deadline = time.time() + 5
         while len(cap.voices) < 2 and time.time() < deadline:
             time.sleep(0.1)
+        time.sleep(0.3)                      # give a wrong 'fr' dub time to show up
+        assert len(cap.voices) == 2, cap.voices   # fr never reached the synth
         assert cap.voices[:2] == [str(sid), None], cap.voices
         # consent off -> a later match attempt binds nothing
         voices.set_allow_live("ann", False)
         server.session.speaker_voices.clear()
         server._match_speaker_voice(0, freq_embedder(tone(2.0, 300)))
         assert 0 not in server.session.speaker_voices
-        server.session.tts_enabled = False
+        server.session.tts_targets = set()
+        server._sync_tts_enabled()
         server._reuse_session()
     finally:
         server._TTS, server.TTS_BACKEND = real_tts, real_backend

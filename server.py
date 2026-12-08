@@ -87,6 +87,7 @@ import llm_setup
 import summarize as _summarize_mod
 from summarize import summarize
 import report
+import scenarios as _scenarios
 import tiers
 import translate as _translate_mod
 import translator as _translator_mod
@@ -265,21 +266,33 @@ class Session:
         self.blocks_done = 0         # samples fully transcribed
         self.worker_done = getattr(self, "worker_done", None) or threading.Event()
         self.worker_done.set()       # set = no worker pending; cleared on start
-        # live translation (per-session; enabled via /api/translate)
-        self.trans_config = None     # {"source": code|"auto", "target": code} | None
-        self.trans_done = 0          # samples whose transcript blocks were translated
-        self.trans_fail = 0          # consecutive translation failures
-        self.trans_thread = None     # running translator daemon (live mode only)  # type: ignore[var-annotated]
+        # live translation (per-session; enabled via /api/translate) —
+        # one lane per ACTIVE TARGET language so a room can serve English
+        # and Korean captions from the same speech at the same time
+        self.trans_targets = {}      # target code -> {"source", "target"}
+        self.trans_done = {}         # target -> samples whose blocks were translated
+        self.trans_fail = {}         # target -> consecutive translation failures
+        self.trans_thread = None     # block-lane daemon (live mode only)  # type: ignore[var-annotated]
+        # scenario preset applied at /start (meeting|service|class|…|custom id)
+        self.scenario = None
+        self.trans_suggested = []    # scenario-suggested pairs (never auto-enabled)
+        # terminology hints appended to the translator + summary prompts
+        self.glossary = ""
+        # pause: /ingest keeps answering but audio is dropped (worship songs,
+        # prayer, breaks) — the record simply skips those spans
+        self.paused = False
         # streaming live pipeline (issue #2, live.LivePipeline) while status
         # is live; stopped + readied on end/cancel/reset (see _reuse_session)
         self.live = None
-        # streaming translator (issue #3) consuming live utterances; tts_enabled
-        # gates server-side dubbing audio for this session
-        self.translator = None
+        # streaming translators (issue #3) consuming live utterances, one per
+        # active target; tts_targets gates server-side dubbing per language
+        self.translators = {}        # target -> StreamingTranslator
         # groups the pipeline's micro-utterances into sentence units before
-        # the translator (live-quality review); stopped with the translator
-        self.utt_group = None
-        self.tts_enabled = False
+        # the translator (live-quality review); one per target, stopped with
+        # the translators
+        self.utt_groups = {}         # target -> UtteranceGrouper
+        self.tts_targets = set()     # active dubbing languages
+        self.tts_enabled = False     # = bool(tts_targets), kept in sync
         # session speaker id -> enrolled voice profile sid (issue #4)
         self.speaker_voices = {}
 
@@ -353,6 +366,25 @@ def sse_broadcast(event: str, data: dict):
                 pass
 
 
+# events a per-language client must not see (they belong to other targets)
+_TARGET_EVENTS = ("translation", "utterance_translated", "tts_ready",
+                  "translation_off")
+
+
+def _event_for_langs(payload: dict, langs) -> bool:
+    """/events?lang=en,ko filter: pass everything untargeted (status, live,
+    utterance, final, paused…) and only the client's own languages."""
+    if not langs:
+        return True
+    ev = payload["event"]
+    if ev in _TARGET_EVENTS:
+        target = payload["data"].get("target")
+        if target is None and ev == "translation_off":
+            return True            # "all translation stopped" reaches everyone
+        return target in langs
+    return True
+
+
 def fmt_ts(sec: float) -> str:
     h = int(sec // 3600); m = int((sec % 3600) // 60); s = sec % 60
     return f"{h:02d}:{m:02d}:{s:05.2f}"
@@ -387,67 +419,100 @@ def _transcribe_block(chunk: np.ndarray, sr: int):
     return lang or "", text or "", list(items or [])
 
 
+def _sync_tts_enabled():
+    """session.tts_enabled mirrors "any dubbing language active" (single
+    switch for old clients; per-language state lives in tts_targets)."""
+    session.tts_enabled = bool(session.tts_targets)
+
+
+def _disable_translation_target(target: str, reason: str = "errors",
+                                timeout: float = 5.0):
+    """Drop one active translation language: stop its streaming lane, its
+    dubbing, and tell every client (`translation_off` carries the target).
+    Safe to call from the translator's own worker thread (join-self is
+    caught); the block lane notices the shrunken dict on its next pass."""
+    with session.lock:
+        existed = session.trans_targets.pop(target, None) is not None
+        session.trans_done.pop(target, None)
+        session.trans_fail.pop(target, None)
+        session.tts_targets.discard(target)
+        grp = session.utt_groups.pop(target, None)
+        tr = session.translators.pop(target, None)
+    _sync_tts_enabled()
+    if grp is not None:
+        try:
+            grp.stop()
+        except Exception:
+            log.debug("utterance grouper stop failed", exc_info=True)
+    if tr is not None:
+        try:
+            tr.stop(timeout=timeout)
+        except Exception:
+            log.debug("translator stop failed (own thread?)", exc_info=True)
+    if existed:
+        sse_broadcast("translation_off", {"reason": reason, "target": target})
+
+
 def translation_loop():
     """Translate transcript blocks as they finish — one text request per
-    ~45 s block on the local summary backend. Stops when the session stops
-    being live or translation is turned off."""
+    ~45 s block per ACTIVE TARGET on the local summary backend. Stops when
+    the session stops being live or the last target is turned off; a target
+    whose backend keeps failing is dropped on its own (translation_off)."""
     last_err = 0.0
-    while session.status == "live" and session.trans_config:
-        cfg = session.trans_config
-        if session.trans_done >= session.blocks_done:
-            time.sleep(1.0)
-            continue
-        # oldest not-yet-translated block (trans_done = sample boundary)
-        idx = next((i for i, b in enumerate(session.transcript_blocks)
-                    if (b["start"] + 45.0) * SR > session.trans_done), None)
-        if idx is None:
-            time.sleep(1.0)
-            continue
-        blk = session.transcript_blocks[idx]
-        nxt = session.transcript_blocks[idx + 1] if idx + 1 < len(session.transcript_blocks) else None
-        session.trans_done = int((nxt["start"] if nxt else blk["start"] + 45.0) * SR)
-        text = (blk.get("text") or "").strip()
-        if not text:
-            continue
-        try:
-            out = _translate_mod.translate(text, source=cfg.get("source", "auto"),
-                                           target=cfg["target"])
-            if out is None:        # backend busy — retry this block a little later
-                session.trans_done = int(blk["start"] * SR)
-                time.sleep(4)
+    while session.status == "live" and session.trans_targets:
+        progressed = False
+        for cfg in list(session.trans_targets.values()):
+            tgt = cfg["target"]
+            done = session.trans_done.get(tgt, 0)
+            if done >= session.blocks_done:
                 continue
-            session.trans_fail = 0
-            sse_broadcast("translation",
-                          {"text": out, "source_text": text,
-                           "t": round(blk["start"], 1),
-                           "target": cfg["target"], "lang": blk.get("lang") or ""})
-        except Exception as e:
-            session.trans_fail += 1
-            # retry the same block once the backend recovers
-            session.trans_done = int(blk["start"] * SR)
-            # rate-limit failure chatter; auto-disable after a string of failures
-            if time.time() - last_err > 30:
-                last_err = time.time()
-                sse_broadcast("status", {"msg": f"translation error: {e} — "
-                                    "check your LLM backend (`seconded doctor`)"})
-            if session.trans_fail >= 5:
-                with session.lock:
-                    session.trans_config = None
-                sse_broadcast("translation_off",
-                              {"reason": "errors", "target": cfg["target"]})
-                sse_broadcast("status", {"msg": "live translation stopped: the LLM "
-                                    "backend kept failing. Start it (LM Studio / "
-                                    "llama-server / Ollama), then switch "
-                                    "translation back on."})
-                return
-            time.sleep(5)
+            # oldest not-yet-translated block (trans_done = sample boundary)
+            idx = next((i for i, b in enumerate(session.transcript_blocks)
+                        if (b["start"] + 45.0) * SR > done), None)
+            if idx is None:
+                continue
+            blk = session.transcript_blocks[idx]
+            nxt = session.transcript_blocks[idx + 1] if idx + 1 < len(session.transcript_blocks) else None
+            session.trans_done[tgt] = int((nxt["start"] if nxt else blk["start"] + 45.0) * SR)
+            progressed = True
+            text = (blk.get("text") or "").strip()
+            if not text:
+                continue
+            try:
+                out = _translate_mod.translate(text, source=cfg.get("source", "auto"),
+                                               target=tgt,
+                                               glossary=session.glossary or None)
+                if out is None:    # backend busy — retry this block a little later
+                    session.trans_done[tgt] = int(blk["start"] * SR)
+                    time.sleep(4)
+                    continue
+                session.trans_fail[tgt] = 0
+                if out:
+                    sse_broadcast("translation",
+                                  {"text": out, "source_text": text,
+                                   "t": round(blk["start"], 1),
+                                   "target": tgt, "lang": blk.get("lang") or ""})
+            except Exception as e:
+                fails = session.trans_fail[tgt] = session.trans_fail.get(tgt, 0) + 1
+                # retry the same block once the backend recovers
+                session.trans_done[tgt] = int(blk["start"] * SR)
+                # rate-limit failure chatter; auto-disable after a string of failures
+                if time.time() - last_err > 30:
+                    last_err = time.time()
+                    sse_broadcast("status", {"msg": f"translation error: {e} — "
+                                        "check your LLM backend (`seconded doctor`)"})
+                if fails >= 5:
+                    _disable_translation_target(tgt, reason="errors")
+                    time.sleep(5)
+        if not progressed:
+            time.sleep(1.0)
 
 
 def _restart_translation():
     """(Re)start the translation daemon after the ASR worker (re)starts; the
     worker exits with the session, and so must its translator. Sessions with
     the streaming pipeline translate per utterance instead (issue #3)."""
-    if not (session.trans_config and session.status == "live"):
+    if not (session.trans_targets and session.status == "live"):
         return
     if session.live is not None:
         return
@@ -482,8 +547,8 @@ def _on_live_utterance(utt: dict):
             # runs on the pipeline thread, right after this utterance's
             # embedding was computed -> safe to grab it here
             _match_speaker_voice(utt.get("speaker"), pl.tracker.last_embedding)
-    grp = session.utt_group
-    if grp is not None:
+    grp_list = list(session.utt_groups.values())
+    for grp in grp_list:
         grp.feed(utt)        # sentence-shaped units -> streaming translation
 
 
@@ -594,13 +659,13 @@ def _tts_pump():
     fails = 0
     while True:
         try:
-            sentence, t0, spk = _tts_q.get(timeout=0.5)
+            sentence, t0, spk, target = _tts_q.get(timeout=0.5)
         except queue.Empty:
             if session.status != "live":
                 return
             continue
-        if not session.tts_enabled:
-            continue
+        if target not in session.tts_targets:
+            continue         # dubbing switched off for this language while queued
         if _TTS is None:
             _ensure_tts()      # lazy/auto: may still be warming up
         if _TTS is None:
@@ -614,7 +679,8 @@ def _tts_pump():
             fails += 1
             log.warning("TTS synth failed: %s", e)
             if fails >= 3:
-                session.tts_enabled = False
+                session.tts_targets.clear()
+                _sync_tts_enabled()
                 sse_broadcast("status", {"msg": f"server TTS disabled: {e}"})
                 return
             continue
@@ -635,7 +701,8 @@ def _tts_pump():
             except OSError:
                 pass
         sse_broadcast("tts_ready", {"url": f"/api/tts/{name}", "t": t0,
-                                    "speaker": spk, "text": sentence})
+                                    "speaker": spk, "text": sentence,
+                                    "target": target})
 
 
 def _tts_chunks(sentence: str, max_chars: int = 48) -> list:
@@ -659,11 +726,12 @@ def _tts_chunks(sentence: str, max_chars: int = 48) -> list:
     return out or [sentence]
 
 
-def _on_live_sentence(sentence: str, utt: dict):
+def _on_live_sentence(sentence: str, utt: dict, target: str):
     """Sentence lane: as the translator streams sentences, dub them (TTS off
-    unless the session enabled it and a server backend is configured)."""
+    unless the session enabled dubbing for this target language and a server
+    backend is configured)."""
     global _tts_thread
-    if not session.tts_enabled or _ensure_tts() is None:
+    if target not in session.tts_targets or _ensure_tts() is None:
         return
     chunks = _tts_chunks(sentence)
     free = _tts_q.maxsize - _tts_q.qsize()
@@ -672,7 +740,8 @@ def _on_live_sentence(sentence: str, utt: dict):
         return
     for chunk in chunks:
         try:
-            _tts_q.put_nowait((chunk, utt.get("start"), utt.get("speaker", -1)))
+            _tts_q.put_nowait((chunk, utt.get("start"), utt.get("speaker", -1),
+                               target))
         except queue.Full:
             return
     if _tts_thread is None or not _tts_thread.is_alive():
@@ -681,78 +750,80 @@ def _on_live_sentence(sentence: str, utt: dict):
         _tts_thread.start()
 
 
-def _on_live_translation(utt: dict, text: str, sentences: list):
-    cfg = session.trans_config
-    if not cfg:
-        return
+def _on_live_translation(utt: dict, text: str, sentences: list, target: str):
     sse_broadcast("utterance_translated", {
         "t": utt.get("start"), "text": text, "source_text": utt.get("text"),
-        "speaker": utt.get("speaker", -1), "target": cfg.get("target")})
+        "speaker": utt.get("speaker", -1), "target": target})
 
 
 def _stop_translation_lane(timeout: float = 10.0):
-    """Release the pending utterance group and stop the streaming translator
-    (session teardown, translation off). Order matters: the grouper releases
-    its last sentence INTO the translator before it stops."""
+    """Release every pending utterance group and stop the streaming
+    translators (session teardown, translation off). Order matters: each
+    grouper releases its last sentence INTO its translator before it stops."""
     with session.lock:
-        grp, tr = session.utt_group, session.translator
-        session.utt_group = session.translator = None
-    if grp is not None:
+        grps = list(session.utt_groups.values())
+        trs = list(session.translators.values())
+        session.utt_groups.clear()
+        session.translators.clear()
+    for grp in grps:
         try:
             grp.stop()
         except Exception:
             log.debug("utterance grouper stop failed", exc_info=True)
-    if tr is not None:
+    for tr in trs:
         try:
             tr.stop(timeout=timeout)
         except Exception:
             log.debug("translator stop failed", exc_info=True)
 
 
-def _on_translator_status(msg: str):
+def _on_translator_status(msg: str, target: str):
     if msg == "errors":
-        cfg = session.trans_config or {}
-        with session.lock:
-            session.trans_config = None
-            grp, session.translator = session.utt_group, None
-            session.utt_group = None      # translator died; only the grouper
-        if grp is not None:               # needs releasing (its sink is dead)
-            try:
-                grp.stop()
-            except Exception:
-                log.debug("utterance grouper stop failed", exc_info=True)
-        sse_broadcast("translation_off", {"reason": "errors",
-                                          "target": cfg.get("target")})
+        _disable_translation_target(target, reason="errors")
+        sse_broadcast("status", {"msg": "live translation stopped: the LLM "
+                                        "backend kept failing. Start it (LM Studio / "
+                                        "llama-server / Ollama), then switch "
+                                        "translation back on."})
     else:
         sse_broadcast("status", {"msg": msg})
 
 
 def _ensure_live_translator():
-    """Start the streaming translator when live translation is on AND the
-    session runs the streaming pipeline; block-based translation_loop keeps
-    serving sessions without the pipeline."""
-    if not (session.trans_config and session.status == "live"
+    """Make sure every active target has a streaming translator when live
+    translation is on AND the session runs the streaming pipeline; the
+    block-based translation_loop keeps serving sessions without the pipeline."""
+    if not (session.trans_targets and session.status == "live"
             and session.live is not None):
         return
+    for cfg in list(session.trans_targets.values()):
+        _ensure_target_translator(cfg)
+
+
+def _ensure_target_translator(cfg: dict):
+    """Bring up the streaming lane (grouper + translator) for ONE target."""
+    target = cfg["target"]
     with _translator_lock:
-        if session.translator is not None:   # two callers raced; keep the first
+        if session.translators.get(target) is not None:   # raced; keep the first
             return
-        cfg = dict(session.trans_config)
         try:
             tr = _translator_mod.StreamingTranslator(
-                source=cfg.get("source", "auto"), target=cfg["target"],
-                on_result=_on_live_translation, on_sentence=_on_live_sentence,
-                on_status=_on_translator_status)
+                source=cfg.get("source", "auto"), target=target,
+                glossary=session.glossary or None,
+                on_result=lambda utt, text, sents, t=target:
+                    _on_live_translation(utt, text, sents, t),
+                on_sentence=lambda s, utt, t=target: _on_live_sentence(s, utt, t),
+                on_status=lambda m, t=target: _on_translator_status(m, t))
         except ValueError as e:
             sse_broadcast("status", {"msg": f"live translation unavailable: {e}"})
             return
         # micro-utterances -> sentence units -> translator (translation and
         # dubbing never see dangling fragments any more)
-        session.translator = tr
-        session.utt_group = _translator_mod.UtteranceGrouper(sink=tr.feed)
+        session.translators[target] = tr
+        session.utt_groups[target] = _translator_mod.UtteranceGrouper(sink=tr.feed)
         log.info("streaming translator on: %s -> %s", cfg.get("source", "auto"),
-                 cfg.get("target"))
-    sse_broadcast("status", {"msg": "live translation: streaming per utterance"})
+                 target)
+    sse_broadcast("status", {"msg": f"live translation: streaming per utterance "
+                                    f"({cfg.get('source', 'auto')} → {target})"})
 
 
 def worker_loop():
@@ -1028,6 +1099,8 @@ def _final_pass_body():
     _write_json(os.path.join(meeting_dir, "meta.json"), {
         "name": session.name or f"Meeting {stamp}",
         "created_at": session.created_at,
+        "scenario": getattr(session, "scenario", None),
+        "glossary": getattr(session, "glossary", "") or None,
         "language": lang,
         "summary_language": sum_lang,
         "duration_s": round(len(audio) / SR, 1),
@@ -1069,7 +1142,8 @@ def _final_pass_body():
                     # an LLM round-trip that some backends 400 on
                     return ("_(no speech detected — nothing to summarize)_")
                 return summarize(transcript_text, language=sum_lang,
-                                 template=session.summary_template, length=session.summary_length)
+                                 template=session.summary_template, length=session.summary_length,
+                                 glossary=session.glossary or None)
             # NOTE: not a `with ThreadPoolExecutor(...)`: its __exit__ joins the
             # worker, which would block until the request finishes and make the
             # timeout below unobservable.
@@ -1209,9 +1283,12 @@ def _regenerate(d, template=None, length=None, language=None):
             text = _load_transcript_text(d)
             if not text.strip():
                 raise RuntimeError("no transcript found for this session")
+            meta_glossary = None
             try:
                 with open(os.path.join(d, "meta.json")) as f:
-                    meta_lang = json.load(f).get("language")
+                    _meta0 = json.load(f)
+                meta_lang = _meta0.get("language")
+                meta_glossary = _meta0.get("glossary")   # regen with the session's hints
             except Exception:
                 meta_lang = None
             from summarize import detect_dominant_language, normalize_lang
@@ -1221,7 +1298,7 @@ def _regenerate(d, template=None, length=None, language=None):
                 lang = normalize_lang(meta_lang) or detect_dominant_language(text)
             t0 = time.time()
             md = summarize(text, language=lang, template=template or "default",
-                           length=length or "medium")
+                           length=length or "medium", glossary=meta_glossary)
             stamp = os.path.basename(d).replace("meeting-", "")
             try:
                 with open(os.path.join(d, "meta.json")) as f:
@@ -1266,7 +1343,102 @@ REGEN_LOCK = threading.Lock()
 
 @app.route("/")
 def index():
+    """Operator console — what Seconded has always been at this address."""
     return app.send_static_file("index.html")
+
+
+@app.route("/welcome")
+def welcome():
+    """Start page: pick the scenario for this room (Meeting / Church
+    service / Class / …). Linked from the console; not a hard gate."""
+    return app.send_static_file("start.html")
+
+
+@app.route("/session")
+def session_page():
+    """Alias for the console (share-friendly, keeps ?scenario=…)."""
+    return app.send_static_file("index.html")
+
+
+@app.route("/captions")
+def captions_page():
+    """Read-only caption screen for a projector/TV (?to=<lang>&src=0&size=)."""
+    return app.send_static_file("captions.html")
+
+
+@app.route("/watch")
+def watch_page():
+    """Join page for a phone: language picker, then personal captions
+    (?to=<lang> skips the picker, dub=1 plays the dubbed voice)."""
+    return app.send_static_file("captions.html")
+
+
+@app.route("/api/scenarios")
+def api_scenarios():
+    """Scenario presets for the start page (built-ins + user files)."""
+    return jsonify({"scenarios": _scenarios.all_scenarios()})
+
+
+def _share_base() -> str:
+    """Base URL an audience device can actually reach: the LAN address, never
+    localhost (guessing the IP is the #1 pairing dead-end)."""
+    host = _lan_ip() or request.host.split(":")[0] or "127.0.0.1"
+    port = request.host.split(":")[1] if ":" in request.host else ""
+    scheme = "https" if request.is_secure else "http"
+    return f"{scheme}://{host}" + (f":{port}" if port else "")
+
+
+@app.route("/api/share")
+def api_share():
+    """Join URLs for the audience: one captions screen + one watch link per
+    language, tokened when the server requires it (never typed by hand)."""
+    from urllib.parse import quote
+    base = _share_base()
+    tok = f"&token={quote(AUTH_TOKEN)}" if AUTH_TOKEN else ""
+
+    def url(path: str, *params: str) -> str:
+        q = "".join(p for p in params if p)
+        return f"{base}{path}" + (f"?{q[1:]}" if q else "")
+
+    wanted = [c for c in (request.args.get("langs") or "").split(",") if c]
+    active = list(session.trans_targets) or []
+    langs = [c for c in wanted if c in _translate_mod.TARGET_LANGUAGES] or active
+    watch = [{"lang": lang,
+              "url": url("/watch", "&to=" + lang, "&dub=1", tok)}
+             for lang in langs]
+    if not watch:
+        # translation not started yet (or stopped): phones can still follow
+        # along — the picker asks for a language and reads the live state
+        watch = [{"lang": None, "url": url("/watch", "&join=1", tok)}]
+    return jsonify({
+        "base": base, "tokenized": bool(AUTH_TOKEN),
+        "console": url("/", *(["&scenario=" + session.scenario] if session.scenario else []) + [tok]),
+        "captions": [{"lang": lang, "url": url("/captions", "&to=" + lang, tok)}
+                     for lang in langs],
+        "watch": watch,
+        "source": url("/captions", "&src=1", tok),
+        "langs": langs,
+    })
+
+
+
+@app.route("/api/qr")
+def api_qr():
+    """QR code (SVG) for one share URL — audience devices scan, never type.
+    Needs the optional `segno` package; the UI falls back to plain links."""
+    text = (request.args.get("text") or "")[:900]
+    if not text:
+        return jsonify(error="missing text parameter"), 400
+    try:
+        import io
+        import segno
+    except ImportError:
+        return jsonify(error="QR support not installed on the server "
+                             "(`pip install segno`)", fallback=text), 404
+    buf = io.BytesIO()           # segno's SVG writer emits bytes, not str
+    segno.make(text, error="m").save(buf, kind="svg")
+    return Response(buf.getvalue(), mimetype="image/svg+xml",
+                    headers={"Cache-Control": "no-cache"})
 
 
 @app.route("/api/state")
@@ -1281,8 +1453,13 @@ def api_state():
         # idle view: what WOULD a new session use?
         streaming = _live_kind() != "off"
     return jsonify({"status": session.status, "duration": round(dur, 1),
+                    "paused": bool(getattr(session, "paused", False)),
+                    "scenario": getattr(session, "scenario", None),
                     "speakers": session.meta.get("Speakers", 0),
                     "template": tpl, "length": ln, "summary_lang": sl,
+                    "translation": {"targets": list(session.trans_targets),
+                                    "dubbing": sorted(session.tts_targets),
+                                    "suggested": list(getattr(session, "trans_suggested", []))},
                     "realtime": {"streaming": bool(streaming),
                                  "dubbing": TTS_BACKEND not in ("", "off", "none")},
                     "models": {"asr": engine.description,
@@ -1291,8 +1468,28 @@ def api_state():
                                "llm_setup": llm_setup.status()}})
 
 
+def _apply_scenario(scen: dict):
+    """Apply one scenario preset's defaults to the (fresh) session. Pure
+    knob-setting: templates, glossary, suggested language pairs — nothing is
+    started by it. Unknown template/length ids fall back to the session's."""
+    from summarize import TEMPLATES, LENGTHS
+    d = scen.get("defaults") or {}
+    session.scenario = scen["id"]
+    if d.get("template") in TEMPLATES:
+        session.summary_template = d["template"]
+    if d.get("length") in LENGTHS:
+        session.summary_length = d["length"]
+    sl = d.get("summary_lang")
+    if sl and (sl == "auto" or sl in SUMMARY_LANGS):
+        session.summary_lang = sl
+    session.glossary = str(d.get("glossary") or "")[:4000]
+    session.trans_suggested = [dict(p) for p in (d.get("trans") or [])]
+
+
 @app.route("/start", methods=["POST"])
 def start():
+    data = request.get_json(silent=True) or {}
+    scen = _scenarios.get(data["scenario"]) if data.get("scenario") else None
     with _xfer:
         if session.status == "live":
             return jsonify({"error": "already live"}), 409
@@ -1302,6 +1499,8 @@ def start():
             return jsonify({"error": "previous meeting is still processing — "
                                      "wait for it or stop it first"}), 409
         _reuse_session()
+        if scen:
+            _apply_scenario(scen)
         session.status = "loading"
     sse_broadcast("status", {"msg": "starting…"})
 
@@ -1354,6 +1553,11 @@ def start():
 def ingest():
     if session.status != "live":
         return jsonify({"error": f"not live (status={session.status})"}), 409
+    if session.paused:
+        # paused (worship song, prayer, break): the stream keeps flowing so a
+        # resume is instant, but nothing is recorded — the record simply
+        # cuts, like someone stopping the tape
+        return "", 204
     pcm = request.get_data(cache=False)
     if not pcm:
         return jsonify({"error": "empty body"}), 400
@@ -1365,6 +1569,29 @@ def ingest():
     if pl is not None:
         pl.feed(arr)       # never blocks: segmentation + queue only
     return "", 204
+
+
+@app.route("/pause", methods=["POST"])
+def pause():
+    """Stop recording without ending the session (songs, prayer, breaks)."""
+    if session.status != "live":
+        return jsonify({"error": f"not live (status={session.status})"}), 409
+    if not session.paused:
+        session.paused = True
+        sse_broadcast("paused", {"paused": True})
+        sse_broadcast("status", {"msg": "paused — nothing is being recorded"})
+    return jsonify({"ok": True, "paused": True})
+
+
+@app.route("/resume", methods=["POST"])
+def resume():
+    if session.status != "live":
+        return jsonify({"error": f"not live (status={session.status})"}), 409
+    if session.paused:
+        session.paused = False
+        sse_broadcast("paused", {"paused": False})
+        sse_broadcast("status", {"msg": "recording again"})
+    return jsonify({"ok": True, "paused": False})
 
 
 def _mkcert_caroot():
@@ -1623,26 +1850,58 @@ def api_settings():
 
 @app.route("/api/translate", methods=["GET", "POST"])
 def api_translate():
-    """Live translation: GET reads the config, POST sets it (or turns it off).
+    """Live translation: GET reads the state, POST manages ACTIVE TARGETS.
 
-    POST {"enabled": true, "source": "auto"|<code>, "target": <code>}
-    POST {"enabled": false}
+    POST {"enabled": true, "source": "auto"|<code>, "target": <code>,
+          "replace": false, "glossary": "...", "dub": false}
+        add one target language (a room can run English AND Korean at once);
+        replace=true swaps the whole language set; glossary (terminology
+        hints) applies from the next utterance onward.
+    POST {"remove_target": <code>}  drop one language.
+    POST {"enabled": false}         drop all of them.
     Live translation runs during a live session only; for finished/history
     sessions the UI calls /api/translate/text on the whole transcript instead.
     """
     if request.method == "GET":
-        tr = session.translator    # read once: it may be cleared concurrently
-        return jsonify({"enabled": bool(session.trans_config),
-                        "config": session.trans_config,
+        first = next(iter(session.translators.values()), None)  # read once
+        cfgs = list(session.trans_targets.values())
+        return jsonify({"enabled": bool(cfgs),
+                        "config": cfgs[0] if cfgs else None,   # primary (legacy)
+                        "active": cfgs,
+                        "glossary": session.glossary,
+                        "dubbing": sorted(session.tts_targets),
                         "available": _translate_mod.is_available(),
-                        "streaming": tr.snapshot() if tr else None,
+                        "streaming": first.snapshot() if first else None,
                         "targets": [{"id": k, "name": v}
                                     for k, v in _translate_mod.TARGET_LANGUAGES.items()]})
     data = request.get_json(silent=True) or {}
+    keys = set(data)
+    glossary = data.pop("glossary", None)
+    if glossary is not None:
+        glossary = str(glossary)[:4000]
+        if glossary != session.glossary:
+            session.glossary = glossary
+            if session.translators:
+                # streaming translators baked the old hints into their system
+                # prompt — rebuild the lanes so the new ones take effect now
+                _stop_translation_lane(timeout=3)
+                _ensure_live_translator()
+        if keys == {"glossary"}:
+            return jsonify({"ok": True, "glossary": session.glossary})
+    if data.get("remove_target"):
+        target = data["remove_target"]
+        if target not in _translate_mod.TARGET_LANGUAGES:
+            return jsonify({"error": f"unsupported target language: {target}"}), 400
+        _disable_translation_target(target, reason="off", timeout=3)
+        return jsonify({"ok": True, "active": list(session.trans_targets)})
     if not data.get("enabled"):
         with session.lock:
-            session.trans_config = None
+            session.trans_targets.clear()
+            session.tts_targets.clear()
+            _sync_tts_enabled()
         _stop_translation_lane(timeout=3)   # request thread: joining is fine
+        sse_broadcast("translation_off", {"reason": "off",
+                                          "target": None})
         return jsonify({"ok": True, "enabled": False})
     target = data.get("target")
     if target not in _translate_mod.TARGET_LANGUAGES:
@@ -1667,40 +1926,67 @@ def api_translate():
     source = data.get("source") or "auto"
     if source != "auto" and source not in _translate_mod.TARGET_LANGUAGES:
         return jsonify({"error": f"unsupported source language: {source}"}), 400
+    if source == target:
+        return jsonify({"error": "source and target language are the same"}), 400
+    if data.get("replace"):
+        with session.lock:
+            session.trans_targets.clear()
+            session.tts_targets.clear()
+            _sync_tts_enabled()
+        _stop_translation_lane(timeout=3)
     with session.lock:
-        if not session.trans_config or session.trans_config.get("target") != target:
-            session.trans_done = 0        # new target: re-translate from the top
-            session.trans_fail = 0
-        session.trans_config = {"source": source, "target": target}
+        if target not in session.trans_targets:
+            session.trans_done[target] = 0    # new target: translate from the top
+            session.trans_fail[target] = 0
+        session.trans_targets[target] = {"source": source, "target": target}
+        if data.get("dub"):
+            session.tts_targets.add(target)
+            _sync_tts_enabled()
     _restart_translation()
     _ensure_live_translator()
-    return jsonify({"ok": True, "enabled": True, "config": session.trans_config})
+    return jsonify({"ok": True, "enabled": True, "config": {"source": source, "target": target},
+                    "active": list(session.trans_targets),
+                    "dubbing": sorted(session.tts_targets)})
 
 
 @app.route("/api/tts", methods=["GET", "POST"])
 def api_tts():
     """Server-side dubbing audio (issue #3): GET reads state, POST
-    {"enabled": bool} toggles synthesis for this session. Requires the server
-    to run with --tts-backend (browser speechSynthesis remains the client-side
-    fallback when it does not)."""
+    {"enabled": bool, "target": <code>?} toggles synthesis for this session.
+    Dubbing follows a language: without `target` the primary translation
+    language is used. Requires the server to run with --tts-backend (browser
+    speechSynthesis remains the client-side fallback when it does not)."""
     if request.method == "GET":
         return jsonify({"enabled": bool(session.tts_enabled and _TTS),
+                        "targets": sorted(session.tts_targets),
                         "configured": TTS_BACKEND,
                         "backend": _TTS.description if _TTS else None})
     data = request.get_json(silent=True) or {}
     want = bool(data.get("enabled"))
+    target = data.get("target") or next(iter(session.trans_targets), None)
     if want:
+        if target not in session.trans_targets:
+            return jsonify({"error": "dubbing needs an active translation "
+                                     "language (start translating first)"}), 409
         if _TTS is None and _TTS_LOCK.locked():
             # auto model still downloading/loading in the background: accept
             # the opt-in now, dubbing starts as soon as it's ready (sentences
             # before that are skipped, like any mid-meeting enable)
-            session.tts_enabled = True
-            return jsonify({"ok": True, "enabled": True, "loading": True})
+            session.tts_targets.add(target)
+            _sync_tts_enabled()
+            return jsonify({"ok": True, "enabled": True, "loading": True,
+                            "target": target})
         if not _ensure_tts(force=True):
             return jsonify({"error": "no server TTS configured "
                                      "(--tts-backend sherpa|http|fake)"}), 409
-    session.tts_enabled = want
-    return jsonify({"ok": True, "enabled": want,
+        session.tts_targets.add(target)
+    elif target:
+        session.tts_targets.discard(target)
+    else:
+        session.tts_targets.clear()
+    _sync_tts_enabled()
+    return jsonify({"ok": True, "enabled": bool(session.tts_targets),
+                    "targets": sorted(session.tts_targets),
                     "backend": _TTS.description if _TTS else None})
 
 
@@ -2333,12 +2619,19 @@ def history_view(dir):
 def events():
     import queue
     q = queue.Queue()
+    # per-client language filter (?lang=en,ko): caption/join screens subscribe
+    # to their own target language and skip the other room languages' events
+    langs = {c for c in (request.args.get("lang") or "").split(",") if c}
+
+    def keep(payload):
+        return _event_for_langs(payload, langs)
+
     # Snapshot the replay buffer AND register the client in one critical
     # section, then yield OUTSIDE the lock — yielding while holding sse_lock
     # used to stall every sse_broadcast (and every worker thread broadcasting)
     # for as long as one slow client stopped reading.
     with sse_lock:
-        replay = list(session.events)
+        replay = [p for p in session.events if keep(p)]
         sse_clients.append(q)
 
     def gen(q=q, replay=replay):
@@ -2347,7 +2640,8 @@ def events():
         while True:
             try:
                 ev = q.get(timeout=15)
-                yield f"event: {ev['event']}\ndata: {json.dumps(ev['data'])}\n\n"
+                if keep(ev):
+                    yield f"event: {ev['event']}\ndata: {json.dumps(ev['data'])}\n\n"
             except Exception:
                 yield ": keepalive\n\n"
 

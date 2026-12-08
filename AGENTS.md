@@ -43,20 +43,28 @@ python cli.py doctor            # environment diagnostics
 | `llm_setup.py` | never-skip LLM slot: adopt a local OpenAI server, else install llama.cpp (GitHub release, sha256-verified) + tier GGUF and run a managed llama-server; downloads verify via the OS cert store (truststore; `SSL_CERT_FILE`/`REQUESTS_CA_BUNDLE` override) |
 | `tts.py` `voices.py` | Kokoro int8 dubbing (sherpa-onnx) / enrolled voice profiles, consent, monotonic sids, path-traversal-guarded slugs |
 | `tiers.py` | model bundles per hardware tier (auto/minimum/balanced/best), license registry → NOTICES.md |
+| `scenarios.py` | room-scenario presets (meeting/service/class/interview + user `~/.config/seconded/scenarios/*.json`); knob bundles only, no pipeline branches |
 | `report.py` | md/pdf/vtt renderers (CJK-safe) |
-| `static/` | no-build vanilla JS UI; all strings in `i18n.js` (en, zh, zh-TW, es) |
+| `static/` | no-build vanilla JS UI; all strings in `i18n.js` (en, zh, zh-TW, es); views in `static/*.html` + `static/js/` |
 
 ## Key endpoints (all local; token via cookie/`?token=`/Bearer/header)
 
-`POST /start` `POST /ingest` (raw s16le 16 kHz PCM) `POST /end` `GET /events`
-(SSE) `POST /cancel /reset /regenerate /login /upload`
+`POST /start` (accepts `{scenario}`) `POST /ingest` (raw s16le 16 kHz PCM;
+dropped while paused) `POST /end` `POST /pause` `/resume` `GET /events`
+(SSE; `?lang=en,ko` filters translation/utterance_translated/tts_ready/
+translation_off) `POST /cancel /reset /regenerate /login /upload`
 `GET /api/state /api/live /api/tiers /api/templates /api/history /api/tts
-/api/translate /api/voices[/<name>] (POST+DELETE)`
-`POST /api/settings /api/translate /api/tts /api/voices /api/voices/harvest
+/api/translate /api/scenarios /api/share /api/qr?text= /api/voices[/<name>] (POST+DELETE)`
+`POST /api/settings /api/translate (multi-target: enabled/target/replace/
+remove_target/glossary/dub) /api/tts /api/voices /api/voices/harvest
 /api/translate/text /api/session/name`
 `GET /download/<kind> /history/<dir>/view /history/<dir>/download/<kind>`
 `POST /history/<dir>/rename|regenerate|rediarize` `DELETE /history/<dir>`
 `GET /rootca`
+
+Views: `/` & `/session` console · `/welcome` scenario picker · `/captions`
+projector screen (`?to=`/`?src=1`) · `/watch` phone join (`?to=`/`?dub=1`/
+`?join=1`).
 
 ## Storage
 

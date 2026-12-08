@@ -216,11 +216,13 @@ class StreamingTranslator:
 
     def __init__(self, source: str = "auto", target: str = "en",
                  on_result=None, on_sentence=None, on_status=None,
-                 max_pairs: int = 5, max_failures: int = 5, chat=None):
+                 max_pairs: int = 5, max_failures: int = 5, chat=None,
+                 glossary: str = None):
         if target == source:
             raise ValueError("translation target equals source language")
         self.source = source or "auto"
         self.target = target
+        self.glossary = (glossary or "").strip()
         self.on_result, self.on_sentence, self.on_status = on_result, on_sentence, on_status
         self.context = deque(maxlen=max_pairs)     # [(source, translated)]
         self.max_failures = max_failures
@@ -259,7 +261,7 @@ class StreamingTranslator:
         tgt = _LANG_NAMES.get(self.target, self.target)
         src_rule = ("Detect the input language yourself." if self.source == "auto"
                     else f"The input language is {self.source}.")
-        return (
+        prompt = (
             "You are a professional simultaneous interpreter rendering a live "
             f"meeting transcript chunk by chunk. {src_rule}\n"
             f"Translate into {tgt}.\n"
@@ -274,6 +276,10 @@ class StreamingTranslator:
             "- If the input is meaningless noise or already entirely in the "
             "target language, output exactly: [no translation]"
         )
+        if self.glossary:
+            from summarize import glossary_rule
+            prompt += "\n" + glossary_rule(self.glossary)
+        return prompt
 
     def _user(self, text: str) -> str:
         if not self.context:

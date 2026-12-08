@@ -27,4 +27,6 @@ jobs:
         run: |
           python -m compileall -q . \
             -x '(\.venv|__pycache__|certs|samples|docs|static)'
-          node --check static/app.js && node --check static/i18n.js
+          for f in static/i18n.js static/worklet-processor.js $(find static/js -name '*.js'); do
+            node --check "$f" || exit 1
+          done

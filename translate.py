@@ -162,12 +162,12 @@ def probe(timeout: float = 2.0):
         return f"cannot reach the LLM backend at {base} ({type(e).__name__})"
 
 
-def _prompt(source: str, target_code: str) -> str:
+def _prompt(source: str, target_code: str, glossary: str = None) -> str:
     target = _LANG_NAMES.get(target_code, target_code)
     src_rule = ("Detect the language of the input yourself; always output "
                 f"the translation in {target}." if source == "auto" else
                 f"The input language is {source}; translate from it to {target}.")
-    return (
+    prompt = (
         "You are a professional simultaneous interpreter translating a live "
         "meeting transcript chunk-by-chunk. The input is one chunk of speech, "
         "possibly mid-sentence.\n\n"
@@ -180,13 +180,18 @@ def _prompt(source: str, target_code: str) -> str:
         "- If the input is empty, meaningless noise, or already entirely in the target language, "
         "output exactly: [no translation]"
     )
+    if glossary and str(glossary).strip():
+        prompt += "\n" + _s.glossary_rule(glossary)
+    return prompt
 
 
-def translate(text: str, source: str = "auto", target: str = "en") -> "str | None":
+def translate(text: str, source: str = "auto", target: str = "en",
+              glossary: str = None) -> "str | None":
     """Translate one transcript chunk. Raises on backend failure.
 
     source: language code or 'auto' (backend detects).
     target: a TARGET_LANGUAGES code.
+    glossary: optional session terminology hints (see summarize.glossary_rule).
     Returns the translated text ('' when the backend says there's nothing to
     translate) or None when the backend is busy (caller should skip this
     chunk rather than queue up behind a meeting summary).
@@ -199,7 +204,7 @@ def translate(text: str, source: str = "auto", target: str = "en") -> "str | Non
         return None
     try:
         messages = [
-            {"role": "system", "content": _prompt(source, target)},
+            {"role": "system", "content": _prompt(source, target, glossary)},
             {"role": "user", "content": text},
         ]
         _url, model = chat_endpoint()

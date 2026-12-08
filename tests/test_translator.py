@@ -337,14 +337,20 @@ def test_server_dubbing_wiring():
 
     server.TTS_BACKEND = "fake"
     assert server._ensure_tts() is not None
+    # new invariant: dubbing needs an ACTIVE translation language — enabling
+    # voice alone is meaningless when no target produces sentences to speak
     r = c.post("/api/tts", json={"enabled": True})
+    assert r.status_code == 409, "dubbing without an active language must be 409"
+    with server.session.lock:   # the unit env has no LLM to POST /api/translate to
+        server.session.trans_targets["fr"] = {"source": "auto", "target": "fr"}
+    r = c.post("/api/tts", json={"enabled": True, "target": "fr"})
     assert r.get_json()["enabled"] is True
     assert "fake" in r.get_json()["backend"]
 
     # a translated sentence flows to the dubbing pump -> file + SSE event
     server.session.status = "live"
     before = len(server._TTS_FILES)
-    server._on_live_sentence("Bonjour tout le monde", {"start": 1.5, "speaker": 0})
+    server._on_live_sentence("Bonjour tout le monde", {"start": 1.5, "speaker": 0}, "fr")
     deadline = time.time() + 5
     while len(server._TTS_FILES) <= before and time.time() < deadline:
         time.sleep(0.1)
@@ -355,11 +361,16 @@ def test_server_dubbing_wiring():
     assert c.get("/api/tts/utt999999.wav").status_code == 404
     evts = [e for e in server.session.events if e["event"] == "tts_ready"]
     assert evts and evts[-1]["data"]["url"].endswith(name)
+    assert evts[-1]["data"]["target"] == "fr"
+    # a language without dubbing never speaks
+    server._on_live_sentence("Bonjour l'ami", {"start": 9.0, "speaker": 0}, "ko")
+    time.sleep(0.6)
+    assert len(server._TTS_FILES) == before + 1, "un-dubbed language produced audio"
 
     # translation off stops the streaming translator cleanly (request thread)
-    server.session.translator = None
     c.post("/api/translate", json={"enabled": False})
     assert c.get("/api/translate").get_json()["streaming"] is None
+    assert not server.session.tts_targets, "translation off must drop dubbing"
 
     # TTS failure latch: broken config fails once, isn't retried per sentence
     server.TTS_BACKEND = "http"            # load() fails: no URL configured

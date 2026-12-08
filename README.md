@@ -27,7 +27,8 @@ OpenAI-compatible API, or one Seconded brings up for you.
 | | |
 |:--|:--|
 | 🎙 **Live subtitles** | real transcription, not a preview — streaming partials + a Whisper commit lane |
-| 🌐 **Live translation + dubbed voice** | 19 targets, translated and voiced per-device on the same local LLM |
+| 🌐 **Live translation + dubbed voice** | 19 targets at once, translated and voiced per-device on the same local LLM |
+| ⛪ **Room scenarios** | start pages for meetings, church services, classes — QR join, per-language caption screens |
 | 👥 **Diarization** | silero VAD + ECAPA-TDNN embeddings, speaker count estimated automatically |
 | 🧾 **7 summary templates** | decisions, owners and action items; re-summarize with another template anytime |
 | 🔒 **Local by construction** | no cloud calls; audio, transcripts and summaries never leave the machine |
@@ -296,6 +297,7 @@ The **Summary settings** card picks the summary structure — one per meeting ty
 | **Detailed minutes** | full record: topics, decisions with rationale, parking lot |
 | **Discussion group** | book club / study group / round table: material, key points, questions & where they landed, contributions, takeaways, follow-ups |
 | **Lecture / webinar / talk** | mostly one speaker: outline of key points, examples, Q&A, resources mentioned |
+| **Sermon / talk for a congregation** | one speaker to a room: the Scripture & quotations read faithfully, the message's core, application, and moments worth repeating |
 | **Interview** | candidate / guest / user research: topics & answers in the subject's own terms, notable quotes, observations, follow-ups |
 | **Retrospective / review** | what went well, what didn't, root causes, improvement actions mapped to the problems they fix |
 
@@ -513,6 +515,50 @@ State of the tiers' latency budget (measured per machine): utterance commit
 (Kokoro int8 on CPU) → **end-to-end voice-to-dubbed-voice ≈2.5–3.5 s** on
 Balanced-class hardware; `/api/live` and `GET /api/translate` (`streaming`)
 report the running numbers.
+
+### Several languages at once
+
+A room does not have to pick one target: press **＋ Add language** to run
+English **and** 한국어 **and** 中文 captions from the same speech. Each active
+target gets its own resident streaming translator, so terminology stays
+consistent within a language; per-target failures drop just that language
+(the others keep running). The **Share…** dialog then shows one QR card per
+language — a Korean attendee and an English attendee scan different codes and
+each sees only their own language.
+
+**Terminology hints** (the box under the language pickers) feed the same list
+of names and terms to the translator *and* the summary, so "Pastor Wang" stays
+"王牧师" everywhere. Edit them mid-session; new utterances pick the change up
+immediately.
+
+## Room scenarios + audience screens
+
+Different rooms want different defaults. `/welcome` lists **scenarios** —
+Meeting, Church service, Class, Interview — as one-tap cards; each is just a
+preset of existing knobs (summary template, suggested language pair, session
+name pattern, glossary). Picking one opens the console with the sermon/lecture
+template already chosen and the likely translation pair offered as a one-click
+chip. Scenarios **never** auto-start recording or translation — those stay
+deliberate clicks. Add your own by dropping JSON in `~/.config/seconded/scenarios/`
+(`GET /api/scenarios` documents the shape; a built-in id overrides it).
+
+Two read-only views serve the room instead of the operator's console:
+
+- **`/captions`** — a big, high-contrast projector/TV screen. One line at a
+  time, huge type, screen wake-lock held. `?to=en` pins a language; `?src=1`
+  shows the original.
+- **`/watch`** — the phone join view. Scan → tap a language → captions, with
+  optional dubbed audio (browser voice, or the server voice when dubbing is
+  on). No typing, no login: the token is baked into the QR link.
+
+**⏸ Pause** (or `POST /pause`) stops recording during a song, prayer or
+break without ending the session — the audio stream keeps flowing but nothing
+is written, so the transcript simply cuts, like stopping the tape. Caption
+screens show a "Paused" chip; **▶ Resume** picks up instantly.
+
+`GET /api/share` builds every join URL (token included when one is set) and
+`/api/qr?text=…` renders a scannable QR (needs the optional `segno` extra:
+`pip install segno`; without it the Share dialog just shows the links).
 
 ## Voice profiles + consent
 

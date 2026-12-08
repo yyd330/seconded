@@ -489,6 +489,53 @@ approvals given. No procedural notes like "the meeting opened" or "X introduced 
 （- [ ] **改进措施** — 负责人：X — 截止日期：Y — 对应解决：哪个问题
  没有承诺则写"（无）"。）""",
     },
+    "sermon": {
+        "label_en": "Sermon / talk for a congregation (one speaker, scripture)",
+        "structure_en": """## The Message
+(2-3 sentences: the scripture or theme and the speaker's central claim.)
+
+## Main Points
+(Numbered list of the speaker's main moves, in order, each one clear sentence —
+something a visitor could follow without having heard the talk.)
+
+## Scripture & Quotations
+(Every book of the Bible / text quoted or read, cited the way the speaker cited
+it (e.g. "John 3:16"), with a phrase of what was said from it. Write "(none)"
+if none were quoted.)
+
+## Illustrations & Stories
+(Stories, examples or analogies used, one line each — keep the point they made,
+not the whole story. "(none)" if the talk was straight exposition.)
+
+## Application / Response
+(What listeners were asked to believe, practice, pray about or act on this week;
+bullet list. "(none stated)" if the talk ended without application.)
+
+## Announcements & Notices
+(Dates, meetings, offerings or practical announcements made during the talk;
+"(none)" for a pure sermon — these belong in the record because people take
+them from the transcript.)""",
+        "structure_zh": """## 信息主题
+（2-3句话：经文或主题，以及讲者的核心信息。）
+
+## 主要论点
+（按顺序编号列出讲者的主要论证，每条一句话——让没有到场的访客也能跟上。）
+
+## 经文与引用
+（列出被诵读或引用的每一处经文/文献，按讲者引用的方式标注（如"约翰福音 3:16"），
+并附其中的关键内容。没有则写"（无）"。）
+
+## 例证与故事
+（讲道中使用的故事、例子或比喻，每条一行——保留其说明的要点，不必复述整个故事。
+若为直接解经则写"（无）"。）
+
+## 应用与回应
+（本周被要求去相信、实践、祷告或行动的事项；用列表。讲道没有应用部分则写"（未提及）"。）
+
+## 通知与事项
+（讲道中提到的日期、聚会、奉献或实务通知；纯讲道则写"（无）"——
+因为这些内容常有人从文字记录中回查，值得保留。）""",
+    },
 }
 
 LENGTHS = {
@@ -511,13 +558,24 @@ LENGTHS = {
 }
 
 
-def build_prompt(language: str, template: str = "default", length: str = "medium") -> str:
+def glossary_rule(glossary: str) -> str:
+    """Prompt fragment carrying the session's terminology hints (names,
+    doctrinal or domain vocabulary, house style). Shared by the summarizer
+    and the live translator so both spell things the same way."""
+    return ("TERMINOLOGY HINTS for this meeting (prefer these spellings and "
+            "translations; they override your own habits):\n"
+            + str(glossary).strip())
+
+
+def build_prompt(language: str, template: str = "default", length: str = "medium",
+                 glossary: str = None) -> str:
     """Assemble the system prompt for a given language/template/length.
 
     `language` is a code from LANG_NAMES (e.g. 'en', 'zh', 'ja', 'ru').
     Chinese uses the hand-written Chinese section skeleton; every other
     language uses the English skeleton plus an explicit output-language rule
     (models follow English instructions while writing in the target language).
+    `glossary` (optional) appends session terminology hints.
     """
     tpl = TEMPLATES.get(template) or TEMPLATES["default"]
     ln = LENGTHS.get(length) or LENGTHS["medium"]
@@ -537,8 +595,11 @@ def build_prompt(language: str, template: str = "default", length: str = "medium
                      "Keep proper nouns, product names and code in their original form. "
                      "The section headings given above are English instructions — output "
                      "equivalent headings in the target language.")
-    return SYSTEM_PROMPT + "\n\n" + structure.strip() + \
-           "\n\n" + ln["rule_zh" if zh else "rule_en"] + "\n\n" + lang_rule
+    prompt = SYSTEM_PROMPT + "\n\n" + structure.strip() + \
+        "\n\n" + ln["rule_zh" if zh else "rule_en"] + "\n\n" + lang_rule
+    if glossary and str(glossary).strip():
+        prompt += "\n\n" + glossary_rule(glossary)
+    return prompt
 
 
 def detect_dominant_language(text: str) -> str:
@@ -610,18 +671,20 @@ def normalize_lang(label) -> "str | None":
     return base if base in LANG_NAMES else None
 
 
-def summarize(transcript_text: str, language=None, template="default", length="medium") -> str:
+def summarize(transcript_text: str, language=None, template="default",
+              length="medium", glossary=None) -> str:
     """transcript_text: full meeting transcript with [HH:MM:SS] Speaker N: lines.
 
     language: 'en' | 'zh' (or None → auto-detect from the transcript).
     template: one of TEMPLATES keys ('default', 'action', 'executive', 'detailed').
     length:   one of LENGTHS keys ('short', 'medium', 'long').
+    glossary: optional session terminology hints (see glossary_rule).
     The summary is written in that language; for mixed-language meetings it
     follows the dominant one.
     """
     if not language:
         language = detect_dominant_language(transcript_text)
-    system_prompt = build_prompt(language, template, length)
+    system_prompt = build_prompt(language, template, length, glossary)
 
     ensure_model_loaded()
     # Chunk only if huge; override with SUMMARIZE_MAX_CHARS. Backends with a

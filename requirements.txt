@@ -45,6 +45,11 @@ librosa>=0.10
 scipy>=1.10
 numpy>=1.24
 
+# Share links as QR codes (/api/qr, the Share dialog). Optional and pure
+# Python: without it the dialog shows plain links and "scan" degrades to
+# "type the address" — the server imports it lazily.
+segno>=1.6
+
 # PDF export (HTML -> PDF). Optional: the server starts and everything else
 # works without it; PDF downloads report a hint instead. Needs system libs
 # (pango/cairo/fontconfig: `brew install pango` / `apt install

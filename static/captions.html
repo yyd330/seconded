@@ -1,0 +1,66 @@
+<!--
+Seconded — local meeting transcription & summarization
+Copyright (C) 2026 Seconded contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+-->
+<!doctype html>
+<!-- Caption screen: /captions for the room's projector, /watch for phones.
+     Query params: to=<target lang> · src=1 show original text · dub=1 play
+     dubbed voice · join=1 start at the language picker -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Seconded — captions</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>💬</text></svg>">
+<link rel="stylesheet" href="static/css/tokens.css">
+<link rel="stylesheet" href="static/css/captions.css">
+</head>
+<body>
+<!-- language picker (first visit on a phone, or ?join=1) -->
+<div class="pick" id="pick" hidden>
+  <h1 data-i18n="pick_title">Choose your language</h1>
+  <p data-i18n="pick_sub">Live captions from the speaker — everything stays in this room.</p>
+  <div class="pick-grid" id="pick-grid"></div>
+  <div class="pick-src">
+    <button class="ghost" id="pick-src-btn" data-i18n="pick_src">Original text only</button>
+    <a href="#" id="pick-reload" data-i18n="pick_other">Change interface language</a>
+  </div>
+</div>
+
+<!-- caption screen -->
+<div id="screen" style="display:none; flex:1; flex-direction:column;">
+  <div class="cap-top">
+    <div class="cap-dot" id="cap-dot"></div>
+    <span id="cap-phase" data-i18n="cap_waiting">Waiting for the speaker…</span>
+    <span class="cap-badge paused" id="cap-paused" style="display:none" data-i18n="cap_paused">⏸ Paused</span>
+    <span class="cap-spacer"></span>
+    <span class="cap-lang" id="cap-lang"></span>
+  </div>
+  <div class="cap-main">
+    <div class="cap-src" id="cap-src"></div>
+    <div id="cap-lines"></div>
+  </div>
+</div>
+
+<script src="static/i18n.js"></script>
+<script type="module" src="static/js/views/captions.js"></script>
+</body>
+</html>

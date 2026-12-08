@@ -7,6 +7,27 @@ versions follow [SemVer](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- **Room scenarios + audience screens** — the same pipeline, dressed for the
+  room it is in. A new start page (`/welcome`) offers one-tap scenario cards
+  (Meeting · Church service · Class · Interview; `scenarios.py`), which are
+  pure knob presets — summary template, suggested language pair, session-name
+  pattern, glossary — and a user can add their own via
+  `~/.config/seconded/scenarios/*.json`. **Church service** adds a *sermon*
+  summary template (Scripture & quotations handled faithfully) and suggests a
+  zh→en caption pair as a one-click chip — never auto-enabled. Two read-only
+  views serve the room: `/captions` (projector: one huge line, wake-lock
+  held, `?to=`/`?src=1`) and `/watch` (phone: scan QR → tap language →
+  captions + optional dubbed voice, zero typing — `/api/share` bakes the
+  token into every link and `/api/qr` renders it, via the optional `segno`
+  extra). Translation is now **multi-target**: one room can run English,
+  한국어 and 中文 captions at once (a streaming translator per target,
+  per-target failure isolation, `?lang=` SSE filtering so a phone only
+  receives its language), and dubbing follows a language (a new invariant:
+  dubbing a target needs that translation running). **Terminology hints**
+  (glossary) feed translator + summary together so names/terms stay
+  consistent. **⏸ Pause / ▶ Resume** (`/pause` `/resume`) cut the recording
+  during songs/prayers/breaks without ending the session. New tests:
+  `tests/test_rooms.py`, `tests/test_scenarios.py`.
 - Windows first-run reliability: `truststore` is now declared in
   `pyproject.toml` (it was only in `requirements.txt`, so `pip install -e .`
   skipped the OS-trust fix for TLS-intercepting networks); uploads print a

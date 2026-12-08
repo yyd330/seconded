@@ -19,11 +19,21 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
- */
+*/
+/* Operator console view. Shared pieces live in js/core/; the audience views
+ * (captions/join) are static/captions.html + js/views/captions.js. */
+import { escapeHtml, jsq, fmt, fmtDur, colorFor, store, adoptTokenFromUrl } from './core/util.js';
+import { DubPlayer, speakTranslation, stopSpeech } from './core/dub.js';
+
 const $ = s => document.querySelector(s);
 const T = (k, v) => I18N.T(k, v);
 
-let es, curStatus='idle', currentSession=null;
+let es, curStatus='idle', curPaused=false, currentSession=null;
+
+// scenario deep link: /?scenario=service (from the start page)
+const scenario = new URLSearchParams(location.search).get('scenario');
+let scenarioInfo = null;      // from /api/scenarios, once loaded
+let glossaryDirty = false;    // operator edited hints -> re-push after /start
 
 // ---------- event source ----------
 function connect(){
@@ -33,9 +43,10 @@ function connect(){
   es.addEventListener('live',   e => { $('#livetext').textContent = JSON.parse(e.data).text; });
   es.addEventListener('utterance', e => onUtterance(JSON.parse(e.data)));
   es.addEventListener('final',  e => renderFinal(JSON.parse(e.data)));
+  es.addEventListener('paused', e => { curPaused = !!JSON.parse(e.data).paused; paintBanner(); });
   es.addEventListener('translation',     e => onTranslationEvent(JSON.parse(e.data)));
   es.addEventListener('utterance_translated', e => onTranslationEvent(JSON.parse(e.data)));
-  es.addEventListener('tts_ready',      e => onTtsReady(JSON.parse(e.data)));
+  es.addEventListener('tts_ready',      e => dub.onReady(JSON.parse(e.data)));
   es.addEventListener('translation_off', e => onTranslationOff(JSON.parse(e.data)));
   es.onerror = () => {};
 }
@@ -45,6 +56,7 @@ function api(path, body){
   if(body){ opt.body = JSON.stringify(body); opt.headers = {'Content-Type':'application/json'}; }
   return fetch(path,opt).then(r=>r.json()).catch(()=>({}));
 }
+function getJson(path){ return fetch(path).then(r=>r.json()).catch(()=>({})); }
 
 // ---------- status banner ----------
 const PHASE_KEYS = { idle:'phase_idle', loading:'phase_loading', live:'phase_live',
@@ -54,13 +66,18 @@ function paintBanner(){
   const b = $('#banner');
   b.className = (curStatus==='live'?'recording': curStatus==='finalizing'||curStatus==='loading'?'processing':
                  curStatus==='done'?'done': curStatus==='error'?'error':'');
-  $('#phase').textContent = T(PHASE_KEYS[curStatus] || 'phase_idle');
+  if (curStatus==='live' && curPaused) b.classList.add('paused');
+  $('#phase').textContent = T(PHASE_KEYS[curStatus] || 'phase_idle') +
+                            (curStatus==='live' && curPaused ? ' · '+T('phase_paused') : '');
   $('#cancelbtn').style.display = (curStatus==='loading'||curStatus==='finalizing') ? '' : 'none';
+  const pb = $('#pausebtn');
+  pb.style.display = curStatus==='live' ? '' : 'none';
+  pb.textContent = curPaused ? T('resume_btn') : T('pause_btn');
   // uploads can't share a session with a live recording / running pipeline
   const busy = ['live','loading','finalizing'].includes(curStatus);
   const up = $('#uplabel');
   if (up){ up.style.opacity = busy ? '.45' : ''; up.style.pointerEvents = busy ? 'none' : ''; }
-  document.title = (curStatus==='live' ? '🔴 ' : curStatus==='finalizing'||curStatus==='loading' ? '⏳ ' : '')
+  document.title = (curStatus==='live' ? (curPaused?'⏸ ':'🔴 ') : curStatus==='finalizing'||curStatus==='loading' ? '⏳ ' : '')
                  + 'Seconded';
 }
 
@@ -74,12 +91,23 @@ async function cancelProcessing(){
   setStatus(T('stopping'));
 }
 
+async function togglePause(){
+  const r = await fetch(curPaused ? '/resume' : '/pause', {method:'POST'});
+  if (!r.ok){ refreshStateNow(); return; }
+  curPaused = !curPaused; paintBanner();
+}
+async function refreshStateNow(){
+  try { const s = await getJson('/api/state');
+    curStatus = s.status || curStatus; curPaused = !!s.paused; paintBanner();
+  } catch(e){}
+}
+
 // ---------- summary template/length/language options ----------
 let TPLS = [], LENS = [], SLANGS = [];
 
 async function loadSettings(){
   try {
-    const d = await (await fetch('/api/templates')).json();
+    const d = await getJson('/api/templates');
     TPLS = d.templates || []; LENS = d.lengths || []; SLANGS = d.summary_langs || [];
     fillSel('#tplsel', TPLS, I18N.Ttpl);
     fillSel('#lensel', LENS, I18N.Tlen);
@@ -89,15 +117,14 @@ async function loadSettings(){
     $('#lensel').onchange = saveSettings;
     $('#langsum').onchange = saveSettings;
     // restore the user's last choices: localStorage survives refreshes
-    let saved = {};
-    try { saved = JSON.parse(localStorage.getItem('ma_settings') || '{}'); } catch(e){}
+    const saved = store.json('ma_settings', {});
     if (TPLS.some(t => t.id === saved.template)) $('#tplsel').value = saved.template;
     if (LENS.some(l => l.id === saved.length)) $('#lensel').value = saved.length;
     const langOk = id => id === 'auto' || SLANGS.some(l => l.id === id);
     if (langOk(saved.language)) $('#langsum').value = saved.language;
     // a non-default choice already on the server (another device) wins
     try {
-      const s = await (await fetch('/api/state')).json();
+      const s = await getJson('/api/state');
       if (s.template && s.template !== (d.defaults||{}).template && TPLS.some(t=>t.id===s.template))
         $('#tplsel').value = s.template;
       if (s.length && s.length !== (d.defaults||{}).length && LENS.some(l=>l.id===s.length))
@@ -105,6 +132,7 @@ async function loadSettings(){
       if (s.summary_lang && s.summary_lang !== 'auto' && langOk(s.summary_lang))
         $('#langsum').value = s.summary_lang;
     } catch(e){}
+    applyScenarioSettings();   // the scenario wins over stale leftovers
     saveSettings();   // push the restored selection to the server
   } catch(e){}
 }
@@ -118,17 +146,47 @@ function fillSel(sel, items, tfn){
 async function saveSettings(){
   const settings = {template: $('#tplsel').value, length: $('#lensel').value,
                     language: $('#langsum').value};
-  try { localStorage.setItem('ma_settings', JSON.stringify(settings)); } catch(e){}
+  store.setJson('ma_settings', settings);
   await api('/api/settings', settings);
 }
 
-// ---------- live translation ----------
-// per-device setting: each participant picks their own target language.
-// The server keeps the live config (broadcast to everyone's SSE); localStorage
-// only remembers THIS device's choice for the next session.
-const transState = { cfg: null, targets: [], available: true, voice: false, seen: new Set() };
+// ---------- scenario presets ----------
+async function loadScenario(){
+  if (!scenario) return;
+  const d = await getJson('/api/scenarios');
+  scenarioInfo = (d.scenarios || []).find(s => s.id === scenario) || null;
+  applyScenarioSettings();
+}
+function applyScenarioSettings(){
+  if (!scenarioInfo) return;
+  const d = scenarioInfo.defaults || {};
+  if (d.template && TPLS.some(t => t.id === d.template) && $('#tplsel').value !== d.template){
+    $('#tplsel').value = d.template;
+  }
+  if (d.length && LENS.some(l => l.id === d.length)) $('#lensel').value = d.length;
+  const name = expandName(d.name_pattern);
+  if (name) $('#sessname').placeholder = name;
+}
+function expandName(pattern){
+  if (!pattern) return '';
+  const now = new Date(), p = n => String(n).padStart(2,'0');
+  return pattern.replace('{date}', `${now.getFullYear()}-${p(now.getMonth()+1)}-${p(now.getDate())}`)
+                .replace('{time}', `${p(now.getHours())}:${p(now.getMinutes())}`);
+}
 
-function transVoicePref(){ try { return localStorage.getItem('ma_trans_voice') === '1'; } catch(e){ return false; } }
+// ---------- live translation (multi-target) ----------
+// The session keeps a SET of active target languages — a room can run English
+// AND Korean captions from the same speech. Per-device choices (voice) live in
+// localStorage; the server keeps the shared truth (broadcast over SSE).
+const transState = { active:[], dubbing:[], targets:[], available:true, voice:false,
+                     seen:new Set(), suggested:[] };
+const dub = new DubPlayer();
+
+function transVoicePref(){ return store.get('ma_trans_voice') === '1'; }
+function targetName(code){
+  const t = transState.targets.find(x => x.id === code);
+  return I18N.Ttrans(code, t ? t.name : code);
+}
 
 function fillTransSelectors(){
   const srcSel = $('#trans-source'), tgtSel = $('#trans-target');
@@ -158,251 +216,232 @@ function transDefaultTarget(){
 
 async function loadTranslation(){
   try {
-    const d = await (await fetch('/api/translate')).json();
+    const d = await getJson('/api/translate');
     transState.targets = d.targets || [];
     transState.available = d.available !== false;
+    transState.active = d.active || (d.config ? [d.config] : []);
+    transState.dubbing = d.dubbing || [];
+    $('#trans-glossary').value = d.glossary || '';
     fillTransSelectors();
-    try { transState.saved = JSON.parse(localStorage.getItem('ma_trans') || 'null'); } catch(e){ transState.saved = null; }
-    if (d.enabled && d.config){
-      transState.cfg = {enabled: true, ...d.config};
-      if (transState.targets.some(t => t.id === d.config.target)) $('#trans-target').value = d.config.target;
-      $('#trans-source').value = d.config.source || 'auto';
-      transState.seen = new Set();
-      showTransUI(true);
-    } else if (transState.saved && transState.saved.target &&
-               transState.targets.some(t => t.id === transState.saved.target)){
-      // remember this device's choice for language (not the on/off switch —
-      // translation must never start by itself)
-      $('#trans-target').value = transState.saved.target;
-      $('#trans-source').value = transState.saved.source || 'auto';
-      paintTransUI(false);
+    const saved = store.json('ma_trans', null);
+    if (saved && saved.target && transState.targets.some(t => t.id === saved.target)){
+      // remember this device's language picks (never auto-start translation)
+      if (!transState.active.length){
+        $('#trans-target').value = saved.target;
+        $('#trans-source').value = saved.source || 'auto';
+      }
     }
-    if ($('#translines').children.length) showTransUI(!!transState.cfg);
+    renderTransCard();
+    if ($('#translines').children.length && transState.active.length) showTransLines();
   } catch(e){}
 }
 
-async function toggleTranslation(){
-  if (!transState.cfg){
-    const target = $('#trans-target').value, source = $('#trans-source').value;
-    const r = await fetch('/api/translate', {method:'POST', headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({enabled: true, source, target})});
-    const d = await r.json().catch(()=>({}));
-    if (!r.ok){ setStatus(T('trans_failed') + (d.error || r.status)); return; }
-    transState.cfg = {enabled: true, source, target};
-    transState.seen = new Set();
-    try { localStorage.setItem('ma_trans', JSON.stringify({source, target})); } catch(e){}
-    transState.saved = {source, target};
-    showTransUI(true);
-    enableDubIfVoice();
-  } else {
-    await api('/api/translate', {enabled: false});
-    transState.cfg = null;
-    showTransUI(false);
-    stopTransVoice();
-  }
-  saveSettings();
+function syncTrans(d){
+  transState.active = d.active || [];
+  transState.dubbing = d.dubbing || [];
+  renderTransCard();
 }
 
-function showTransUI(on){
-  const box = $('#translines');
-  box.style.display = on ? '' : 'none';
-  if (on && !box.children.length){
-    box.innerHTML = `<div class="empty" style="padding:24px 0;font-size:13px">${escapeHtml(T('trans_hint_after'))}</div>`;
+async function addTransTarget(){
+  const target = $('#trans-target').value, source = $('#trans-source').value;
+  const r = await fetch('/api/translate', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({enabled: true, source, target})});
+  const d = await r.json().catch(()=>({}));
+  if (!r.ok){ setStatus(T('trans_failed') + (d.error || r.status)); return; }
+  store.setJson('ma_trans', {source, target});
+  // voice preference on + server can dub: dub the newly added language too
+  if (transState.voice && dub.configured && !transState.dubbing.includes(target)){
+    await dub.requestServer(true, target);
+    await dub.load();
+    const g = await getJson('/api/tts').catch(()=>({}));
+    transState.dubbing = g.targets || transState.dubbing;
   }
-  paintTransUI(on);
+  syncTrans(d);
+  showTransLines();
+  enableDubIfVoice(target);
 }
 
-function paintTransUI(on){
-  $('#trans-btn').textContent = on ? T('trans_btn_stop') : T('trans_btn_start');
+async function stopAllTranslation(){
+  await api('/api/translate', {enabled: false});
+  transState.active = []; transState.dubbing = [];
+  syncTrans({active: [], dubbing: []});
+  stopTransVoice();
+}
+
+async function removeTransTarget(target){
+  const d = await api('/api/translate', {remove_target: target});
+  syncTrans(d);
+}
+
+async function toggleTargetDub(target){
+  const want = !transState.dubbing.includes(target);
+  const ok = await dub.requestServer(want, target);
+  if (ok && want){ transState.voice = true; store.set('ma_trans_voice','1'); dub.enableLocal(true); }
+  const g = await getJson('/api/tts').catch(()=>({}));
+  transState.dubbing = g.targets || transState.dubbing;
+  paintTransVoice();
+  renderTransCard();
+}
+
+async function enableDubIfVoice(target){
+  // translation just switched on with voice already preferred: ask the
+  // server for dubbed audio if it has a TTS backend (silent otherwise)
+  if (!dub.configured || !transState.voice || !target) return;
+  if (transState.dubbing.includes(target)) return;
+  await dub.requestServer(true, target);
+  const g = await getJson('/api/tts').catch(()=>({}));
+  transState.dubbing = g.targets || transState.dubbing;
+  renderTransCard();
+}
+
+function sourceName(cfg){ return cfg.source && cfg.source !== 'auto' ? targetName(cfg.source) : T('trans_auto_short'); }
+function renderTransCard(){
+  const box = $('#trans-chips'); box.replaceChildren();
+  for (const cfg of transState.active){
+    const chip = document.createElement('span'); chip.className = 'chip';
+    const lab = document.createElement('b');
+    lab.textContent = `${sourceName(cfg)} → ${targetName(cfg.target)}`;
+    const ddub = document.createElement('button');
+    const dubbed = transState.dubbing.includes(cfg.target);
+    ddub.textContent = dubbed ? '🔊' : '🔇'; ddub.title = T('chip_dub_title');
+    if (dubbed) ddub.classList.add('dubbing');
+    ddub.onclick = () => toggleTargetDub(cfg.target);
+    const rm = document.createElement('button');
+    rm.textContent = '✕'; rm.title = T('chip_remove_title');
+    rm.onclick = () => removeTransTarget(cfg.target);
+    chip.append(lab, ddub, rm);
+    box.appendChild(chip);
+  }
+  $('#trans-add').style.display = transState.active.length ? '' : 'none';
+  $('#trans-voice-btn').style.display = transState.active.length ? '' : 'none';
+  paintTransVoice();
+  renderSuggestions();
+  paintTransHint();
+}
+
+function renderSuggestions(){
+  const box = $('#trans-suggest'); box.replaceChildren();
+  const sugg = transState.suggested.filter(p => !transState.active.some(a => a.target === p.target));
+  for (const p of sugg){
+    const b = document.createElement('button');
+    b.textContent = `＋ ${p.source === 'auto' ? T('trans_auto_short') : targetName(p.source)} → ${targetName(p.target)}`;
+    b.title = T('trans_suggest_title');
+    b.onclick = async () => { $('#trans-source').value = p.source; $('#trans-target').value = p.target; await addTransTarget(); };
+    box.appendChild(b);
+  }
+}
+
+function paintTransHint(){
   const hint = $('#trans-hint');
-  if (on){
-    const t = transState.targets.find(x => x.id === transState.cfg.target);
-    hint.textContent = T('trans_hint_live', {lang: I18N.Ttrans(transState.cfg.target, t ? t.name : transState.cfg.target)});
+  if (transState.active.length){
+    const t = transState.active.length === 1
+      ? targetName(transState.active[0].target)
+      : transState.active.length + ' ' + T('trans_langs');
+    hint.textContent = T('trans_hint_live', {lang: t});
   } else {
     hint.textContent = T('trans_hint_off');
   }
-  // optional spoken translation — only meaningful while translating
+}
+function paintTransVoice(){
+  $('#trans-btn').textContent = transState.active.length ? T('trans_btn_stop') : T('trans_btn_start');
   const vb = $('#trans-voice-btn');
-  vb.style.display = on ? '' : 'none';
   vb.textContent = transState.voice ? T('trans_voice_on') : T('trans_voice_off');
 }
 
-function onTranslationEvent(d){
-  if (!transState.cfg || !d.text) return;
-  if (transState.seen.has(d.t)) return;   // SSE replay on reconnect: no duplicates
-  transState.seen.add(d.t);
+async function saveGlossary(){
+  glossaryDirty = true;
+  await fetch('/api/translate', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({glossary: $('#trans-glossary').value})});
+  setStatus(T('glossary_saved'));
+}
+
+function showTransLines(){
   const box = $('#translines');
+  box.style.display = '';
+  if (!box.children.length){
+    box.innerHTML = `<div class="empty" style="padding:24px 0;font-size:13px">${escapeHtml(T('trans_hint_after'))}</div>`;
+  }
+}
+
+function onTranslationEvent(d){
+  if (!d.text) return;
+  const seenKey = `${d.t}|${d.target}`;
+  if (transState.seen.has(seenKey)) return;   // SSE replay on reconnect: no duplicates
+  transState.seen.add(seenKey);
+  const box = $('#translines');
+  if (box.style.display === 'none') return;
   const empty = box.querySelector('.empty'); if (empty) empty.remove();
+  const idx = transState.active.findIndex(a => a.target === d.target);
   const div = document.createElement('div'); div.className = 'line';
-  div.innerHTML = `<div class="who" style="color:var(--accent2)">${escapeHtml(T('trans_heading'))}</div>
-    <div class="txt"><span class="ts">${fmt(d.t)}</span>${escapeHtml(d.text)}</div>`;
+  div.innerHTML = `<div class="who" style="color:${colorFor(idx >= 0 ? idx + 6 : 6)}">${escapeHtml(targetName(d.target))}</div>
+    <div class="txt"><span class="ts">${fmt(d.t || 0)}</span>${escapeHtml(d.text)}</div>`;
   box.appendChild(div);
   box.scrollTop = box.scrollHeight;
-  if (transState.voice) speakTranslation(d.text, d.target);
+  // browser voices speak only the primary language when the server has no
+  // dubbing backend — two spoken languages at once helps nobody
+  const primary = transState.active[0] ? transState.active[0].target : null;
+  if (transState.voice && !dub.on && (!dub.configured || d.target === primary)) speakTranslation(d.text, d.target);
 }
 
 function onTranslationOff(d){
-  if (transState.cfg){ transState.cfg = null; showTransUI(false); stopTransVoice(); }
+  if (!d.target){ syncTrans({active:[], dubbing:[]}); stopTransVoice(); }
+  else {
+    transState.active = transState.active.filter(a => a.target !== d.target);
+    transState.dubbing = transState.dubbing.filter(t => t !== d.target);
+    renderTransCard();
+  }
   setStatus(d.reason === 'errors' ? T('trans_off_errors') : T('trans_off_backend') + (d.reason || ''));
 }
 
-// ---------- server-side dubbing (issue #3, translated voice from the server) ----------
-const dub = { configured:false, on:false, q:[], playing:false, heard:new Set() };
-
-async function loadDub(){
-  try {
-    const d = await (await fetch('/api/tts')).json();
-    dub.configured = !!d.backend || (d.configured && d.configured !== 'off');
-    dub.on = !!d.enabled;
-  } catch(e){}
-}
-
-function onTtsReady(d){
-  if (!d || !d.url || !dub.on || !transState.voice) return;
-  if (dub.heard.has(d.url)) return;      // SSE replay on reconnect: no double play
-  if (dub.heard.size > 2000) dub.heard.clear();
-  dub.heard.add(d.url);
-  dub.q.push(d.url);
-  pumpDub();
-}
-
-function pumpDub(){
-  if (dub.playing || !dub.q.length) return;
-  dub.playing = true;
-  const a = new Audio(dub.q.shift());
-  a.onended = a.onerror = () => { dub.playing = false; pumpDub(); };
-  a.play().catch(() => { dub.playing = false; dub.q.length = 0; });
-}
-
-function stopDub(){ dub.q.length = 0; dub.playing = false; }
-
-async function enableDubIfVoice(){
-  // translation just switched on with voice already preferred: ask the
-  // server for dubbed audio if it has a TTS backend (silent otherwise)
-  if (!dub.configured || !transState.voice) return;
-  try {
-    const r = await fetch('/api/tts', {method:'POST', headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({enabled: true})});
-    const d = await r.json().catch(()=>({}));
-    dub.on = r.ok && d.enabled === true;
-  } catch(e){ dub.on = false; }
-}
-
-// ---------- voice profiles (issue #4: pre-enrolled voices + consent) ----------
-let vrec = null, vchunks = [], vstream = null;
-
-async function loadVoices(){
-  try {
-    const d = await (await fetch('/api/voices')).json();
-    $('#voice-warn').style.display = d.embedder_available ? 'none' : '';
-    renderVoices(d.profiles || []);
-  } catch(e){ $('#voices-card').style.display = 'none'; }
-}
-
-function renderVoices(list){
-  const box = $('#voices-list'); box.replaceChildren();
-  if (!list.length){
-    const e = document.createElement('div');
-    e.className = 'empty'; e.style.cssText = 'padding:10px 0;font-size:12.5px';
-    e.textContent = T('voices_empty'); box.appendChild(e); return;
-  }
-  for (const p of list){
-    const row = document.createElement('div');
-    row.style.cssText = 'display:flex;gap:12px;align-items:center;padding:4px 0;font-size:13px';
-    const nm = document.createElement('b'); nm.textContent = p.name; nm.style.flex = '1';
-    const lab = document.createElement('label'); lab.style.cssText = 'display:flex;gap:5px;align-items:center;color:var(--dim)';
-    const cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = !!p.allow_live;
-    cb.onchange = () => api('/api/voices/' + encodeURIComponent(p.name), {allow_live: cb.checked});
-    lab.appendChild(cb); lab.appendChild(document.createTextNode(T('voice_allow_live')));
-    const del = document.createElement('button'); del.className = 'ghost'; del.textContent = '✕'; del.title = T('voice_deleted');
-    del.onclick = async () => {
-      await fetch('/api/voices/' + encodeURIComponent(p.name), {method:'DELETE'});
-      setStatus(T('voice_deleted')); loadVoices();
-    };
-    row.appendChild(nm); row.appendChild(lab); row.appendChild(del); box.appendChild(row);
-  }
-}
-
-function requireVoiceConsent(){
-  if (!$('#voice-consent').checked){ setStatus(T('voice_consent')); $('#voice-consent').focus(); return false; }
-  if (!$('#voice-name').value.trim()){ $('#voice-name').focus(); return false; }
-  return true;
-}
-
-async function toggleVoiceRec(){
-  if (vrec){ vrec.stop(); return; }
-  if (!requireVoiceConsent()) return;
-  try { vstream = await navigator.mediaDevices.getUserMedia({audio: true}); }
-  catch(e){ setStatus(T('voice_failed') + e.message); return; }
-  vchunks = [];
-  vrec = new MediaRecorder(vstream);
-  vrec.ondataavailable = e => { if (e.data.size) vchunks.push(e.data); };
-  vrec.onstop = async () => {
-    if (vstream) vstream.getTracks().forEach(t => t.stop());
-    vstream = null; vrec = null;
-    $('#voice-rec-btn').textContent = T('voice_enroll');
-    await uploadVoice(new Blob(vchunks, {type: 'audio/webm'}));
-  };
-  vrec.start();
-  $('#voice-rec-btn').textContent = T('voice_enroll_stop');
-}
-
-async function uploadVoice(blob){
-  const fd = new FormData();
-  fd.append('name', $('#voice-name').value.trim());
-  fd.append('consent', 'true');
-  fd.append('file', blob, 'enrollment.webm');
-  try {
-    const r = await fetch('/api/voices', {method: 'POST', body: fd});
-    const d = await r.json().catch(() => ({}));
-    if (!r.ok){ setStatus(T('voice_failed') + (d.error || r.status)); return; }
-    setStatus(T('voice_enrolled', {name: d.name}));
-    loadVoices();
-  } catch(e){ setStatus(T('voice_failed') + e.message); }
-}
-
-// ---------- spoken translation (browser speechSynthesis, fully local) ----------
-function transVoiceLang(target){ return target === 'zh-TW' ? 'zh-TW' : (target === 'zh' ? 'zh-CN' : target); }
-
-function speakTranslation(text, target){
-  if (dub.on) return;   // the server already dubbed this sentence
-  if (!('speechSynthesis' in window)) return;
-  const u = new SpeechSynthesisUtterance(text);
-  u.lang = transVoiceLang(target);
-  const v = speechSynthesis.getVoices().find(v => v.lang && v.lang.toLowerCase().startsWith(u.lang.toLowerCase().slice(0,2)));
-  if (v) u.voice = v;
-  speechSynthesis.speak(u);
-}
-
+// ---------- spoken translation ----------
 async function toggleTransVoice(){
   transState.voice = !transState.voice;
-  try { localStorage.setItem('ma_trans_voice', transState.voice ? '1' : '0'); } catch(e){}
-  if (!transState.voice){ stopTransVoice(); }
+  store.set('ma_trans_voice', transState.voice ? '1' : '0');
+  dub.enableLocal(transState.voice);
+  if (!transState.voice){ stopTransVoice(); await dub.requestServer(false); }
   else if ('speechSynthesis' in window) speechSynthesis.getVoices();  // warm voice list
-  if (dub.configured){
-    // ask the server to synthesize the translated speech for this session
-    try {
-      const r = await fetch('/api/tts', {method:'POST', headers:{'Content-Type':'application/json'},
-        body: JSON.stringify({enabled: transState.voice})});
-      const d = await r.json().catch(()=>({}));
-      dub.on = r.ok && d.enabled === true;
-    } catch(e){ dub.on = false; }
-    if (!dub.on) stopDub();
+  if (transState.voice && dub.configured && transState.active.length){
+    await dub.requestServer(true, transState.active[0].target);
+    const g = await getJson('/api/tts').catch(()=>({}));
+    transState.dubbing = g.targets || transState.dubbing;
+    renderTransCard();
   }
-  paintTransUI(!!transState.cfg);
+  paintTransVoice();
 }
 
-function stopTransVoice(){
-  if ('speechSynthesis' in window) speechSynthesis.cancel();
-  stopDub();
+function stopTransVoice(){ stopSpeech(); dub.stop(); }
+
+// ---------- share dialog (projector + audience phones) ----------
+async function openShare(){
+  const m = $('#sharemodal');
+  $('#share-body').innerHTML = `<div class="empty" style="padding:24px 0">${escapeHtml(T('loading'))}</div>`;
+  m.showModal();
+  let d;
+  try { d = await getJson('/api/share'); }
+  catch(e){ $('#share-body').innerHTML = `<div class="empty">${escapeHtml(T('share_failed'))}</div>`; return; }
+  const cards = [];
+  cards.push({label: T('share_screen'), url: d.source, sub: T('share_screen_sub')});
+  for (const w of (d.watch || [])) cards.push({label: w.lang ? `${T('share_phone')} · ${targetName(w.lang)}` : T('share_phone'), url: w.url, sub: T(w.lang ? 'share_phone_sub' : 'share_phone_open_sub')});
+  for (const c of (d.captions || [])) cards.push({label: `${T('share_screen')} · ${targetName(c.lang)}`, url: c.url, sub: T('share_screen_lang_sub')});
+  let html = `<div class="share-note">${escapeHtml(T('share_intro'))}${d.tokenized ? ' ' + escapeHtml(T('share_token_note')) : ''}</div><div class="share-grid">`;
+  for (const c of cards){
+    html += `<div class="share-card"><div class="lbl">${escapeHtml(c.label)}</div>
+      <img class="qr" alt="QR" src="/api/qr?text=${encodeURIComponent(c.url)}"
+           onload="this.previousElementSibling&&0" onerror="this.remove()">
+      <div class="share-sub hint">${escapeHtml(c.sub || '')}</div>
+      <a href="${escapeHtml(c.url)}" target="_blank" rel="noopener">${escapeHtml(c.url)}</a></div>`;
+  }
+  html += '</div>';
+  $('#share-body').innerHTML = html;
 }
+function closeShare(){ const m = $('#sharemodal'); if (m.open) m.close(); }
 
 // ---------- sidebar: session list ----------
 let SESSIONS = [];
 
 async function loadSidebar(){
   try {
-    const d = await (await fetch('/api/history')).json();
+    const d = await getJson('/api/history');
     SESSIONS = d.sessions || [];
     renderSidebar();
   } catch(e){}
@@ -442,8 +481,6 @@ function renderSidebar(){
     list.appendChild(item);
   }
 }
-// safe inline-JS string escaping (values are user-typed session names)
-function jsq(s){ return String(s).replace(/\\/g,'\\\\').replace(/'/g,"\\'").replace(/"/g,'&quot;').replace(/\n/g,'\\n'); }
 
 async function renameSession(dir, oldName){
   const n = prompt(T('rename_prompt'), oldName);
@@ -470,7 +507,7 @@ function selectSession(dir, name){
 }
 
 async function viewSession(dir, name){
-  const d = await (await fetch(`/history/${dir}/view`)).json();
+  const d = await getJson(`/history/${dir}/view`);
   if (d.error){ setStatus(T('open_failed') + d.error); return; }
   $('#m-title').textContent = d.name || dir;
 
@@ -523,7 +560,7 @@ async function viewSession(dir, name){
   $('#m-body').innerHTML = html || `<div class="empty">${escapeHtml(T('no_transcript_data'))}</div>`;
   if (transState.available && d.segments && d.segments.length && transState.targets.length){
     const ids = transState.targets.map(t => t.id);
-    const dflt = ids.includes($('#trans-target') && $('#trans-target').value) ? $('#trans-target').value : transDefaultTarget();
+    const dflt = ids.includes($('#trans-target').value) ? $('#trans-target').value : transDefaultTarget();
     const opts = transState.targets.map(x =>
       `<option value="${x.id}" ${x.id===dflt?'selected':''}>${escapeHtml(I18N.Ttrans(x.id, x.name))}</option>`).join('');
     $('#m-body').insertAdjacentHTML('beforeend',
@@ -627,6 +664,79 @@ document.addEventListener('keydown', (ev) => {
     ev.preventDefault(); $('#sess-filter').focus();
   }
 });
+
+// ---------- voice profiles (issue #4: pre-enrolled voices + consent) ----------
+let vrec = null, vchunks = [], vstream = null;
+
+async function loadVoices(){
+  try {
+    const d = await getJson('/api/voices');
+    $('#voice-warn').style.display = d.embedder_available ? 'none' : '';
+    renderVoices(d.profiles || []);
+  } catch(e){ $('#voices-card').style.display = 'none'; }
+}
+
+function renderVoices(list){
+  const box = $('#voices-list'); box.replaceChildren();
+  if (!list.length){
+    const e = document.createElement('div');
+    e.className = 'empty'; e.style.cssText = 'padding:10px 0;font-size:12.5px';
+    e.textContent = T('voices_empty'); box.appendChild(e); return;
+  }
+  for (const p of list){
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex;gap:12px;align-items:center;padding:4px 0;font-size:13px';
+    const nm = document.createElement('b'); nm.textContent = p.name; nm.style.flex = '1';
+    const lab = document.createElement('label'); lab.style.cssText = 'display:flex;gap:5px;align-items:center;color:var(--dim)';
+    const cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = !!p.allow_live;
+    cb.onchange = () => api('/api/voices/' + encodeURIComponent(p.name), {allow_live: cb.checked});
+    lab.appendChild(cb); lab.appendChild(document.createTextNode(T('voice_allow_live')));
+    const del = document.createElement('button'); del.className = 'ghost'; del.textContent = '✕'; del.title = T('voice_deleted');
+    del.onclick = async () => {
+      await fetch('/api/voices/' + encodeURIComponent(p.name), {method:'DELETE'});
+      setStatus(T('voice_deleted')); loadVoices();
+    };
+    row.appendChild(nm); row.appendChild(lab); row.appendChild(del); box.appendChild(row);
+  }
+}
+
+function requireVoiceConsent(){
+  if (!$('#voice-consent').checked){ setStatus(T('voice_consent')); $('#voice-consent').focus(); return false; }
+  if (!$('#voice-name').value.trim()){ $('#voice-name').focus(); return false; }
+  return true;
+}
+
+async function toggleVoiceRec(){
+  if (vrec){ vrec.stop(); return; }
+  if (!requireVoiceConsent()) return;
+  try { vstream = await navigator.mediaDevices.getUserMedia({audio: true}); }
+  catch(e){ setStatus(T('voice_failed') + e.message); return; }
+  vchunks = [];
+  vrec = new MediaRecorder(vstream);
+  vrec.ondataavailable = e => { if (e.data.size) vchunks.push(e.data); };
+  vrec.onstop = async () => {
+    if (vstream) vstream.getTracks().forEach(t => t.stop());
+    vstream = null; vrec = null;
+    $('#voice-rec-btn').textContent = T('voice_enroll');
+    await uploadVoice(new Blob(vchunks, {type: 'audio/webm'}));
+  };
+  vrec.start();
+  $('#voice-rec-btn').textContent = T('voice_enroll_stop');
+}
+
+async function uploadVoice(blob){
+  const fd = new FormData();
+  fd.append('name', $('#voice-name').value.trim());
+  fd.append('consent', 'true');
+  fd.append('file', blob, 'enrollment.webm');
+  try {
+    const r = await fetch('/api/voices', {method: 'POST', body: fd});
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok){ setStatus(T('voice_failed') + (d.error || r.status)); return; }
+    setStatus(T('voice_enrolled', {name: d.name}));
+    loadVoices();
+  } catch(e){ setStatus(T('voice_failed') + e.message); }
+}
 
 // ---------- mic devices ----------
 async function listMicDevices(){
@@ -758,13 +868,22 @@ async function startCapture(withSystem){
     return;
   }
   setStatus(T('requesting_mic'));
-  const start = await fetch('/start', {method:'POST'});
+  const start = await fetch('/start', {method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body: JSON.stringify(scenario ? {scenario} : {})});
   if (!start.ok){
     // e.g. 409 'already live' — capturing twice would double-ingest audio
     const d = await start.json().catch(()=>({}));
     setStatus(T('start_failed') + (d.error || start.status));
     return;
   }
+  // the scenario may re-fill the session name and glossary on the server
+  if (!$('#sessname').value){
+    const nm = expandName(scenarioInfo && (scenarioInfo.defaults||{}).name_pattern);
+    if (nm){ $('#sessname').value = nm; saveName(); }
+  }
+  if (glossaryDirty) await saveGlossary();
+  curPaused = false; paintBanner();
   const constraints = {audio:{echoCancellation:true, noiseSuppression:true}};
   const devId = $('#micdev').value;
   if (devId) constraints.audio.deviceId = {exact: devId};
@@ -818,6 +937,7 @@ function endMeeting(){ stopMic(); api('/end'); }
 async function resetSession(){
   if(!confirm(T('confirm_discard'))) return;
   stopMic(); await api('/reset'); clearTranscriptUI();
+  glossaryDirty = false; $('#trans-glossary').value = '';
 }
 
 // ---------- new session ----------
@@ -902,14 +1022,6 @@ async function regenerateCurrent(){
 function saveName(){ const n=$('#sessname').value.trim(); if(n) api('/api/session/name',{name:n}); }
 
 // ---------- transcript rendering ----------
-const COLORS = ['#5b8cff','#ff7a5c','#3ddc84','#e8c15a','#c792ea','#f07dc4'];
-function colorFor(k){ return COLORS[k % COLORS.length]; }
-function fmt(sec){ const h=Math.floor(sec/3600), m=Math.floor(sec%3600/60), s=sec%60;
-  return `${String(h).padStart(2,'0')}:${String(m).padStart(2,'0')}:${s.toFixed(2).padStart(5,'0')}`; }
-function fmtDur(s){ if(!s) return ''; const h=Math.floor(s/3600), m=Math.floor(s%3600/60);
-  return (h?h+'h ':'')+m+'m '+(Math.round(s%60))+'s'; }
-function escapeHtml(t){ return String(t ?? '').replace(/[<>"&]/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
-
 function clearTranscriptUI(){
   $('#lines').innerHTML = `<div class="empty" id="empty">${escapeHtml(T('empty_transcript'))}</div>`;
   $('#lines').classList.remove('collapsed');
@@ -917,7 +1029,7 @@ function clearTranscriptUI(){
   $('#dl-card').style.display='none';
   $('#collapse-btn').style.display='none';
   const box = $('#translines');
-  if (box){ box.innerHTML = ''; if (!transState.cfg) box.style.display='none'; }
+  if (box){ box.innerHTML = ''; if (!transState.active.length) box.style.display='none'; }
 }
 
 function toggleCollapse(){
@@ -981,10 +1093,13 @@ setInterval(async ()=>{ try {
     const s = await (await fetch('/api/state')).json();
     if(s.status !== curStatus){
       if(s.status === 'idle' && (curStatus==='finalizing'||curStatus==='loading')) clearTranscriptUI();
-      curStatus = s.status; paintBanner();
-      if(curStatus === 'done') loadSidebar();
+      curStatus = s.status;
+      if (curStatus === 'done') loadSidebar();
     }
+    if (s.paused !== curPaused) curPaused = !!s.paused;
+    paintBanner();
     $('#dur').textContent = s.duration ? fmt(s.duration) : '';
+    paintScenarioPill(s);
     if (s.models && $('#models-sub')){
       const sub = `${s.models.asr} + ${s.models.summary}`;
       const el = $('#models-sub');
@@ -1002,21 +1117,69 @@ setInterval(async ()=>{ try {
     }
   } catch(e){} }, 2000);
 
+function paintScenarioPill(s){
+  const pill = $('#scen-pill');
+  if (!pill) return;
+  const id = s.scenario;
+  if (!id){ pill.style.display = 'none'; return; }
+  pill.textContent = scenarioInfo && scenarioInfo.id === id
+    ? `${scenarioInfo.icon} ${scenarioInfo.label_en}` : `🎙 ${id}`;
+  pill.title = T('scen_pill_title');
+  pill.style.display = '';
+}
+
 // ---------- boot ----------
-I18N.applyI18n();
-I18N.initLangSelect();
-connect();
-listMicDevices();
-refreshPermBanner();
-loadSettings();
-loadSidebar();
-transState.voice = transVoicePref();
-loadDub().then(()=>loadTranslation());
-loadVoices();
-$('#voice-file').addEventListener('change', ev => {
-  const f = ev.target.files[0];
-  if (f && requireVoiceConsent()) uploadVoice(f);
-  ev.target.value = '';
+async function boot(){
+  await adoptTokenFromUrl();          // shared link -> silent cookie, then SSE authed
+  I18N.applyI18n();
+  I18N.initLangSelect();
+  $('#trans-btn').addEventListener('click', () => transState.active.length ? stopAllTranslation() : addTransTarget());
+  $('#trans-add').addEventListener('click', addTransTarget);
+  $('#trans-voice-btn').addEventListener('click', toggleTransVoice);
+  $('#glossary-btn').addEventListener('click', saveGlossary);
+  $('#trans-glossary').addEventListener('input', () => { glossaryDirty = true; });
+  $('#pausebtn').addEventListener('click', togglePause);
+  $('#sharebtn').addEventListener('click', openShare);
+  connect();
+  listMicDevices();
+  refreshPermBanner();
+  loadSettings();
+  loadSidebar();
+  transState.voice = transVoicePref();
+  dub.enableLocal(transState.voice);
+  await dub.load();
+  loadTranslation().then(refreshSuggestions);
+  loadScenario();
+  loadVoices();
+  $('#voice-file').addEventListener('change', ev => {
+    const f = ev.target.files[0];
+    if (f && requireVoiceConsent()) uploadVoice(f);
+    ev.target.value = '';
+  });
+  if (navigator.mediaDevices && navigator.mediaDevices.addEventListener)
+    navigator.mediaDevices.addEventListener('devicechange', listMicDevices);
+}
+
+async function refreshSuggestions(){
+  // scenario-suggested language pairs arrive with /api/state once known
+  try {
+    const s = await getJson('/api/state');
+    transState.suggested = (s.translation && s.translation.suggested) || [];
+    if (!transState.suggested.length && scenarioInfo)
+      transState.suggested = (scenarioInfo.defaults||{}).trans || [];
+    renderSuggestions();
+  } catch(e){}
+}
+
+boot();
+
+// ---------- globals bridge ----------
+// index.html uses inline on* handlers; keep their functions reachable now
+// that the view is an ES module. New markup wires listeners instead.
+Object.assign(window, {
+  $, escapeHtml,
+  newSession, renderSidebar, startWithMic, startWithBoth, endMeeting, resetSession,
+  addMeetingAudio, cancelProcessing, regenerateCurrent, closeModal, closeShare,
+  renameSession, deleteSession, regenerateHistory, rediarizeHistory,
+  translateFullTranscript, grantMic, toggleCollapse, saveName, toggleVoiceRec,
 });
-if (navigator.mediaDevices && navigator.mediaDevices.addEventListener)
-  navigator.mediaDevices.addEventListener('devicechange', listMicDevices);

@@ -7,6 +7,12 @@ versions follow [SemVer](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- Windows first-run reliability: `truststore` is now declared in
+  `pyproject.toml` (it was only in `requirements.txt`, so `pip install -e .`
+  skipped the OS-trust fix for TLS-intercepting networks); uploads print a
+  clear "install ffmpeg" hint instead of `[WinError 2]`; and the CLI
+  reconfigures stdout/stderr to UTF-8 so status glyphs don't crash a
+  redirected `seconded doctor` on a cp1252 console.
 - **The LLM slot never silently sits out.** With no `--summary-url`/`--llm-url`
   configured and nothing answering on the local ports, the server now brings
   its own LLM up in the background (`llm_setup.py`): it adopts any running
@@ -21,6 +27,22 @@ versions follow [SemVer](https://semver.org/spec/v2.0.0.html).
   (`llm_auto: false`). SIGTERM now tears the managed child down too.
 
 ### Changed
+- **HTTPS is now opt-in; plain HTTP is the default everywhere.** Browsers only
+  gate the microphone behind a *secure context* (HTTPS **or** `localhost`), so
+  a plain-HTTP server already runs everything — including mic capture on the
+  machine it runs on at `http://localhost:8765`. The setup wizard no longer
+  enables HTTPS by default, and `--yes` / fresh profiles start HTTP-only; pass
+  `--https-port` (or say yes in the wizard) to add HTTPS for microphone
+  capture on *other* devices. Rationale: on a stock Windows machine the old
+  code shelled out to `openssl`/`mkcert` before opening any socket and, finding
+  neither, `raise SystemExit` — the whole server refused to boot over a
+  certificate it never needed. Now HTTP comes up first, certificate creation
+  is `mkcert → openssl → a built-in pure-Python self-signed cert` (the
+  `cryptography` package, so no external binary), and any HTTPS failure just
+  logs a warning and continues HTTP-only. `/rootca` now also serves the
+  self-signed cert, and a changed LAN IP regenerates it instead of leaving a
+  name-mismatch warning. For the mic on other devices *without* certificates,
+  the README/Troubleshooting document a browser-flag path for Chrome/Edge.
 - The four READMEs are now pure user documentation: issue-number links and
   work-in-progress mentions removed from their bodies (they stay in
   AGENTS.md / CHANGELOG, the internal readers). Quick starts state the

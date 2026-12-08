@@ -90,7 +90,7 @@ def _model_resident() -> bool:
 def ensure_model_loaded():
     """Make sure the pinned model is resident on the backend.
 
-    Non-LM-Studio backends (llama.cpp, vLLM, Strata, ...) may still be
+    Non-LM-Studio backends (llama.cpp, vLLM, ...) may still be
     auto-loading the model, so poll briefly before giving up.
     """
     if _model_resident():

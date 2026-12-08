@@ -148,13 +148,14 @@ def test_doctor_runs_without_profile():
 
 
 def test_yes_defaults_no_profile():
-    """--yes without a saved profile must compile a sane default profile."""
-    print("Testing --yes default profile...")
+    """--yes without a saved profile must compile a sane default profile —
+    HTTP-only: HTTPS is opt-in, so a stock Windows box never needs a cert."""
+    print("Testing --yes default profile (HTTP-only)...")
     p = {"name": "d", "tier": "auto", "port": cli.DEFAULT_PORT,
-         "https_port": cli.DEFAULT_HTTPS_PORT, "llm": None, "token": None}
+         "https_port": None, "llm": None, "token": None}
     a = cli.server_args(p)
-    assert a == ["--port", str(cli.DEFAULT_PORT), "--tier", "auto",
-                 "--https-port", str(cli.DEFAULT_HTTPS_PORT)], a
+    assert a == ["--port", str(cli.DEFAULT_PORT), "--tier", "auto"], a
+    assert "--https-port" not in a
     print("  OK")
 
 

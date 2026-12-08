@@ -39,6 +39,7 @@ plain server.py flags — server.py keeps a single source of configuration.
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import re
@@ -48,6 +49,7 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
 
@@ -160,12 +162,20 @@ def save_profile(p: dict) -> str:
     d = profiles_dir()
     os.makedirs(d, exist_ok=True)
     path = profile_path(p.get("name") or DEFAULT_PROFILE)
-    tmp = path + ".tmp"
-    with open(tmp, "w") as f:
-        json.dump(p, f, indent=2)
-    os.replace(tmp, path)
+    fd, tmp = tempfile.mkstemp(dir=d, prefix=os.path.basename(path) + ".",
+                               suffix=".tmp")     # unique: no .tmp collisions
     try:
-        os.chmod(path, 0o600)        # may contain an auth token
+        with os.fdopen(fd, "w") as f:
+            json.dump(p, f, indent=2)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    try:
+        os.chmod(path, 0o600)        # may contain an auth token (no-op on Windows)
     except OSError:
         pass
     return path
@@ -335,18 +345,20 @@ def wizard(name: str = DEFAULT_PROFILE) -> dict:
 
     port = ask_port("HTTP port (the web UI)", DEFAULT_PORT)
 
-    print(info("Microphone capture on phones/other devices requires HTTPS "
-               "(browsers block the mic on plain http)."))
+    print(info("Everything runs on plain HTTP: uploads, downloads, summaries — "
+               "even the mic on THIS computer (browsers treat localhost as "
+               "secure). HTTPS is only needed to use the mic from OTHER devices."))
     mk = shutil.which("mkcert")
     if mk:
-        print(info("mkcert found — the HTTPS certificate will be trusted "
+        print(info("mkcert found — an HTTPS certificate would be trusted "
                    "automatically on devices that install /rootca."))
     else:
-        print(info("mkcert not found — HTTPS will use a self-signed certificate: "
-                   "each device accepts the warning once. `brew install mkcert` "
-                   "(macOS) / `winget install mkcert` (Windows) makes it prettier."))
+        print(info("mkcert not found — HTTPS would use a self-signed "
+                   "certificate: each device accepts the warning once. "
+                   "`brew install mkcert` (macOS) / `winget install mkcert` "
+                   "(Windows) makes it prettier."))
     https_port = None
-    if ask_yes("Enable HTTPS port for mic capture on other devices?", True):
+    if ask_yes("Also serve HTTPS (mic capture on other devices)?", False):
         https_port = ask_port("HTTPS port", DEFAULT_HTTPS_PORT, avoid={port})
     print()
 
@@ -453,8 +465,9 @@ def print_urls(p: dict, when: str = "open"):
         print(dim(f"                    (mic capture needs HTTPS; one device at a "
                   f"time — {when} the {f'http://localhost:{port}'} page here too)"))
     else:
-        print(dim("                    (mic capture on other devices needs "
-                  "--https-port — reconfigure with: seconded launch --reconfigure)"))
+        print(dim(f"                    (mic on THIS machine works right here; "
+                  f"mic on other devices needs HTTPS — enable with: seconded "
+                  f"launch --reconfigure, or just upload from them)"))
 
 
 # ------------------------------------------------------------------ launch
@@ -480,7 +493,7 @@ def do_launch(argv) -> int:
     if p is None and args.yes:
         # scriptable escape hatch: --yes without a profile = plain defaults
         p = {"name": name, "tier": "auto", "port": DEFAULT_PORT,
-             "https_port": DEFAULT_HTTPS_PORT, "llm": None, "token": None}
+             "https_port": None, "llm": None, "token": None}
         found = detect_llms()
         if found:
             p["llm"] = {"url": chat_url(found[0]["url"]),
@@ -707,16 +720,29 @@ def doctor_checks(p: "dict | None") -> "list[Check]":
                         shutil.which("ffmpeg") or "not on PATH",
                         "" if shutil.which("ffmpeg") else "needed to upload video/audio "
                         "(brew install ffmpeg / winget install ffmpeg / apt install ffmpeg)"))
-    mk, ssl = shutil.which("mkcert"), shutil.which("openssl")
-    if mk:
-        checks.append(Check("ok", "mkcert", "found — local CA cert available at /rootca"))
-    elif ssl:
-        checks.append(Check("info", "mkcert", "not found (openssl fallback)",
-                            "install mkcert for warning-free HTTPS on every device"))
+    mk, ossl = shutil.which("mkcert"), shutil.which("openssl")
+    https_port = (p or {}).get("https_port")
+    if https_port:
+        if mk:
+            checks.append(Check("ok", "mkcert", "found — local CA cert available at /rootca"))
+        elif ossl:
+            checks.append(Check("info", "mkcert", "not found (openssl fallback)",
+                                "install mkcert for warning-free HTTPS on every device"))
+        elif importlib.util.find_spec("cryptography") is not None:
+            checks.append(Check("info", "https cert",
+                                "no mkcert/openssl — built-in self-signed cert will be used",
+                                "install mkcert (brew/winget) to drop the per-device warning"))
+        else:
+            checks.append(Check("warn", "https cert",
+                                "no mkcert/openssl and the cryptography package is missing",
+                                "HTTPS degrades to HTTP-only (server still runs); "
+                                "install mkcert or `pip install cryptography`"))
     else:
-        checks.append(Check("warn", "mkcert/openssl", "neither found",
-                            "HTTPS can't start without one (mic on phones needs HTTPS); "
-                            "brew install mkcert / winget install mkcert"))
+        checks.append(Check("info", "https", "off (the default) — plain HTTP runs "
+                            f"everything, mic on this machine included "
+                            f"(http://localhost:{(p or {}).get('port', DEFAULT_PORT)})",
+                            "enable for mic capture on other devices: "
+                            "seconded launch --reconfigure"))
     _line, tier = hardware_line()
     checks.append(Check("info", "hardware", f"recommended tier: {tier}"))
     llm = (p or {}).get("llm")
@@ -813,8 +839,13 @@ def do_doctor(argv) -> int:
     for chk in doctor_checks(p):
         print(chk.render())
         bad += chk.level == "fail"
-    print(dim(f"\nLAN address phones should use: https://{lan_ip()}:"
-              f"{(p or {}).get('https_port', DEFAULT_HTTPS_PORT) if (p or {}).get('https_port') else DEFAULT_HTTPS_PORT}/"))
+    hp = (p or {}).get("https_port")
+    if hp:
+        print(dim(f"\nLAN address phones should use: https://{lan_ip()}:{hp}/"))
+    else:
+        print(dim(f"\nLAN address phones should use: http://{lan_ip()}:"
+                  f"{(p or {}).get('port', DEFAULT_PORT)}/ (uploads/downloads; "
+                  "mic on phones needs HTTPS — see the README)"))
     return 1 if bad else 0
 
 
@@ -830,6 +861,13 @@ _COMMON.add_argument("-V", "--version", action="version",
 
 
 def main(argv=None) -> int:
+    # status glyphs (✓ ⚠ ✗) must survive a piped/redirected stdout on a
+    # cp1252/cp936 Windows console — reconfigure, don't UnicodeEncodeError
+    for _stream in (sys.stdout, sys.stderr):
+        try:
+            _stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, OSError, ValueError):
+            pass
     argv = list(sys.argv[1:] if argv is None else argv)
     sub = {"launch": do_launch, "doctor": do_doctor,
            "stop": do_stop, "status": do_status}

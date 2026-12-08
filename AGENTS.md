@@ -33,7 +33,7 @@ python cli.py doctor            # environment diagnostics
 
 | Module | Responsibility |
 |---|---|
-| `server.py` | Flask routes, SSE (`/events`), session state machine (`idle→live→finalizing→done`), upload+ffmpeg, final pass orchestration, HTTPS boot (mkcert/openssl), auth token gate |
+| `server.py` | Flask routes, SSE (`/events`), session state machine (`idle→live→finalizing→done`, transitions guarded by `_xfer`), upload+ffmpeg, final pass orchestration, opt-in HTTPS boot (cert chain: mkcert → openssl → pure-Python self-signed; any failure = HTTP-only, never fatal), auth token gate |
 | `cli.py` | `seconded launch/stop/status/doctor`, profiles → server flags |
 | `asr_engine.py` | offline ASR abstraction: `qwen` (Qwen3-ASR+ForcedAligner) / `faster-whisper`; long-audio chunking ≤45 s with timestamp merge |
 | `live.py` | streaming lane: VAD micro-segments → hybrid two-speed ASR (sherpa zipformer partials + faster-whisper commit lane; falls back to whisper-live/sherpa), online speaker centroids; `ScriptedLiveBackend` for tests |

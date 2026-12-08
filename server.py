@@ -250,15 +250,20 @@ class Session:
         self.summary_length = "medium"      # summary length id (see summarize.LENGTHS)
         self.summary_lang = "auto"          # "auto" = detect from transcript
         self.created_at = datetime.now().isoformat(timespec="seconds")
-        self.lock = threading.Lock()
+        # lock + lifecycle events survive re-initialization: _reuse_session()
+        # re-inits this object in place while background threads may still
+        # hold references, so the same objects are reused (cleared), never
+        # swapped underneath them
+        self.lock = getattr(self, "lock", None) or threading.Lock()
         self.ingest_bytes = 0        # bytes received via /ingest (diagnostics)
         self.last_ingest_at = None   # monotonic time of last ingest chunk
-        self.abort_event = threading.Event()   # set by POST /cancel → stop processing
+        self.abort_event = getattr(self, "abort_event", None) or threading.Event()
+        self.abort_event.clear()     # set by POST /cancel → stop processing
         # incremental transcription: blocks finished while the meeting runs,
         # so the post-meeting wait is only the tail + diarization + summary
         self.transcript_blocks = []  # [{start, lang, text, items}]
         self.blocks_done = 0         # samples fully transcribed
-        self.worker_done = threading.Event()
+        self.worker_done = getattr(self, "worker_done", None) or threading.Event()
         self.worker_done.set()       # set = no worker pending; cleared on start
         # live translation (per-session; enabled via /api/translate)
         self.trans_config = None     # {"source": code|"auto", "target": code} | None
@@ -303,6 +308,13 @@ class Session:
 session = Session()
 sse_clients = []  # list of queues
 sse_lock = threading.Lock()
+# serializes session lifecycle transitions (/start /end /reset /cancel):
+# concurrent requests used to race the check-then-set of session.status —
+# e.g. /end + /cancel both reading "live" ran the final pass on a session
+# /cancel had already reset. session.lock cannot guard this: background
+# threads hold it while streaming audio, and it belongs to the old session
+# across a reuse.
+_xfer = threading.Lock()
 
 
 def _reuse_session():
@@ -347,13 +359,23 @@ def fmt_ts(sec: float) -> str:
 
 
 def _write_json(path: str, obj):
-    """Atomic JSON write (tmp + rename). A crash mid-write used to truncate
-    meta.json — and _list_history() silently hides sessions it can't parse,
-    so the whole meeting disappeared from the sidebar."""
-    tmp = path + ".tmp"
-    with open(tmp, "w") as f:
-        json.dump(obj, f, ensure_ascii=False, indent=1)
-    os.replace(tmp, path)
+    """Atomic JSON write (unique temp file + rename). A crash mid-write used
+    to truncate meta.json — and _list_history() silently hides sessions it
+    can't parse, so the whole meeting disappeared from the sidebar. The temp
+    name is unique: with a fixed ".tmp" path, two concurrent writers of the
+    same file (final pass + rename/auto-naming) corrupted each other."""
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path) or ".",
+                               prefix=os.path.basename(path) + ".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump(obj, f, ensure_ascii=False, indent=1)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 # ---------------------------------------------------------------- live loop
@@ -1271,15 +1293,16 @@ def api_state():
 
 @app.route("/start", methods=["POST"])
 def start():
-    if session.status == "live":
-        return jsonify({"error": "already live"}), 409
-    if session.status == "finalizing":
-        # the finishing meeting still owns the shared state (status, buffers,
-        # meeting dir); starting over mid-finalize used to corrupt both
-        return jsonify({"error": "previous meeting is still processing — "
-                                 "wait for it or stop it first"}), 409
-    _reuse_session()
-    session.status = "loading"
+    with _xfer:
+        if session.status == "live":
+            return jsonify({"error": "already live"}), 409
+        if session.status == "finalizing":
+            # the finishing meeting still owns the shared state (status, buffers,
+            # meeting dir); starting over mid-finalize used to corrupt both
+            return jsonify({"error": "previous meeting is still processing — "
+                                     "wait for it or stop it first"}), 409
+        _reuse_session()
+        session.status = "loading"
     sse_broadcast("status", {"msg": "starting…"})
 
     def boot():
@@ -1371,30 +1394,170 @@ def _mkcert_caroot():
     return None
 
 
+CERT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "certs")
+
+
+def _cert_covers(crt: str, host_ip: str) -> bool:
+    """True when cert.pem lists host_ip among its IP subjectAltNames — certs
+    embed the LAN IP, so one generated before a DHCP change means browser
+    name-mismatch warnings. Parsing needs `cryptography`; anything we cannot
+    check stays in place (never regenerate on a hunch)."""
+    try:
+        from cryptography import x509
+        with open(crt, "rb") as f:
+            cert = x509.load_pem_x509_certificate(f.read())
+        san = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName)
+        return host_ip in [str(ip) for ip in san.value.iterate(x509.IPAddresses)]
+    except Exception:
+        return True
+
+
+def _selfsigned_cert(crt: str, key: str, host_ip: str):
+    """Self-signed certificate generated in pure Python (`cryptography` ships
+    wheels, so this is why a bare Windows install needs no openssl/mkcert at
+    all). The cert signs itself, so /rootca can offer it as the certificate a
+    device installs to skip the warning. Returns (crt, key) or None."""
+    try:
+        import ipaddress
+        from datetime import timedelta, timezone
+        from cryptography import x509
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import rsa
+        from cryptography.x509.oid import NameOID
+    except ImportError:
+        log.warning("no mkcert/openssl and the cryptography package is missing — "
+                    "staying HTTP-only (mic capture on this computer still "
+                    "works); install mkcert or run `pip install cryptography` "
+                    "to enable HTTPS")
+        return None
+    key_obj = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "seconded")])
+    now = datetime.now(timezone.utc)
+    sans = [x509.DNSName("localhost")]
+    for ip in ("127.0.0.1", host_ip):
+        try:
+            sans.append(x509.IPAddress(ipaddress.ip_address(ip)))
+        except ValueError:
+            pass
+    cert = (x509.CertificateBuilder()
+            .subject_name(name).issuer_name(name)
+            .public_key(key_obj.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(now - timedelta(days=1))
+            .not_valid_after(now + timedelta(days=3650))
+            .add_extension(x509.SubjectAlternativeName(sans), critical=False)
+            .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+            .sign(key_obj, hashes.SHA256()))
+    with open(key, "wb") as f:
+        f.write(key_obj.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.TraditionalOpenSSL,
+            serialization.NoEncryption()))
+    try:
+        os.chmod(key, 0o600)        # private key — best effort (no-op on Windows)
+    except OSError:
+        pass
+    with open(crt, "wb") as f:
+        f.write(cert.public_bytes(serialization.Encoding.PEM))
+    log.info("generated a self-signed cert in pure Python (valid 10 years) — "
+             "devices that install it via /rootca show no warning")
+    return crt, key
+
+
+def _https_cert():
+    """(cert, key) for --https-port, or None. HTTPS is opt-in and nothing
+    here may be fatal: on any failure the caller continues HTTP-only. Tries,
+    in order: the existing cert (unless this machine's LAN IP changed),
+    mkcert (local CA clients can trust — no browser warnings), openssl, then
+    a pure-Python self-signed cert, so even a stock Windows machine gets
+    HTTPS without installing anything."""
+    cert_dir = CERT_DIR
+    crt, key = os.path.join(cert_dir, "cert.pem"), os.path.join(cert_dir, "key.pem")
+    host_ip = _lan_ip() or "127.0.0.1"
+    if os.path.exists(crt) and os.path.exists(key):
+        if _cert_covers(crt, host_ip):
+            return crt, key
+        log.info("LAN address changed — regenerating the HTTPS certificate")
+        for p in (crt, key):
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+    try:
+        os.makedirs(cert_dir, exist_ok=True)
+        # 1. mkcert: signed by a local CA clients can trust (no scary warnings)
+        mkcert_bin = shutil.which("mkcert") or os.path.expanduser("~/.local/bin/mkcert")
+        if os.path.exists(mkcert_bin):
+            r = subprocess.run([mkcert_bin, host_ip, "localhost", "127.0.0.1"],
+                               cwd=cert_dir, capture_output=True, text=True,
+                               encoding="utf-8", errors="replace")
+            if r.returncode == 0:
+                pems = [f for f in os.listdir(cert_dir)
+                        if f.endswith(".pem") and not f.endswith("-key.pem")
+                        and f != "cert.pem"]
+                if pems:
+                    newest = max(pems, key=lambda f: os.path.getmtime(os.path.join(cert_dir, f)))
+                    cand_crt = os.path.join(cert_dir, newest)
+                    cand_key = os.path.join(cert_dir, newest[:-4] + "-key.pem")
+                    if os.path.exists(cand_key):
+                        shutil.copyfile(cand_crt, crt)
+                        shutil.copyfile(cand_key, key)
+                        log.info("generated mkcert certificate (locally-trusted CA)")
+                        return crt, key
+        # 2. openssl when it happens to be there (shipped on macOS, rare on Windows)
+        if shutil.which("openssl"):
+            r = subprocess.run(
+                ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+                 "-keyout", key, "-out", crt, "-days", "3650", "-subj", "/CN=seconded",
+                 "-addext", f"subjectAltName=DNS:localhost,IP:{host_ip},IP:127.0.0.1"],
+                capture_output=True, text=True, encoding="utf-8", errors="replace")
+            if r.returncode == 0 and os.path.exists(crt) and os.path.exists(key):
+                log.info("generated self-signed cert via openssl (valid 10 years)")
+                return crt, key
+            log.warning("openssl certificate generation failed: %s",
+                        (r.stderr or "").strip()[-200:] or "unknown error")
+        # 3. no external binaries at all — the stock-Windows case
+        return _selfsigned_cert(crt, key, host_ip)
+    except Exception:
+        log.exception("HTTPS certificate setup failed — continuing HTTP-only")
+        return None
+
+
 @app.route("/rootca")
 def rootca():
-    """Serve the local CA certificate (mkcert) so clients can trust this server.
+    """Serve the certificate clients should install to trust this server:
+    the mkcert root CA when present, else our own self-signed certificate
+    (it signs itself, so trusting it silences the warning too). Public
+    information only — the private key never leaves this machine.
 
     One-time per device: download this file and install it into your OS/browser
     trusted store — after that, https://<ip>:8766 shows no security warning.
     """
     caroot = _mkcert_caroot()
     ca_path = os.path.join(caroot, "rootCA.pem") if caroot else ""
-    if not (ca_path and os.path.exists(ca_path) and os.access(ca_path, os.R_OK)):
-        return ("This server's certificate is self-signed; there is no local CA to install. "
-                "Accept the browser warning once per device instead.", 404,
-                {"Content-Type": "text/plain"})
-    with open(ca_path, "rb") as f:
-        data = f.read()
-    return Response(data, mimetype="application/x-pem-file",
-                    headers={"Content-Disposition": 'attachment; filename="seconded-rootCA.pem"'})
+    if ca_path and os.path.exists(ca_path) and os.access(ca_path, os.R_OK):
+        with open(ca_path, "rb") as f:
+            data = f.read()
+        return Response(data, mimetype="application/x-pem-file",
+                        headers={"Content-Disposition": 'attachment; filename="seconded-rootCA.pem"'})
+    own = os.path.join(CERT_DIR, "cert.pem")
+    if os.path.exists(own) and os.access(own, os.R_OK):
+        with open(own, "rb") as f:
+            data = f.read()
+        return Response(data, mimetype="application/x-pem-file",
+                        headers={"Content-Disposition": 'attachment; filename="seconded-selfsigned.pem"'})
+    return ("This server has no HTTPS certificate to install (HTTPS is off or "
+            "failed to start — the server keeps running HTTP-only). Mic capture "
+            "works on http://localhost anyway; see the README for the rest.", 404,
+            {"Content-Type": "text/plain"})
 
 
 @app.route("/end", methods=["POST"])
 def end():
-    if session.status != "live":
-        return jsonify({"error": f"not live (status={session.status})"}), 409
-    session.status = "finalizing"
+    with _xfer:
+        if session.status != "live":
+            return jsonify({"error": f"not live (status={session.status})"}), 409
+        session.status = "finalizing"
     sse_broadcast("status", {"msg": "meeting ended — processing…"})
     threading.Thread(target=final_pass, daemon=True).start()
     return jsonify({"ok": True})
@@ -1714,12 +1877,13 @@ def regenerate_current():
 @app.route("/reset", methods=["POST"])
 def reset():
     """Abandon the current session and go back to idle (no final pass)."""
-    if session.status == "finalizing":
-        return jsonify({"error": "a final pass is running — wait for it or use End"}), 409
-    if session.status in ("live", "loading"):
-        # flip status first so ingest/worker_loop stop touching it, then clear
-        session.status = "idle"
-    _reuse_session()
+    with _xfer:
+        if session.status == "finalizing":
+            return jsonify({"error": "a final pass is running — wait for it or use End"}), 409
+        if session.status in ("live", "loading"):
+            # flip status first so ingest/worker_loop stop touching it, then clear
+            session.status = "idle"
+        _reuse_session()
     sse_broadcast("status", {"msg": "reset — ready for a new session"})
     return jsonify({"ok": True})
 
@@ -1731,22 +1895,30 @@ def cancel():
     The worker notices the flag at its next checkpoint and stops without
     writing artifacts. Safe to call from any state; no-op when idle.
     """
-    if session.status in ("finalizing", "loading"):
-        session.abort_event.set()
-        sse_broadcast("status", {"msg": "cancelling — stopping processing…"})
-        return jsonify({"ok": True})
-    if session.status == "live":
-        # end the capture and discard everything (no final pass)
-        _reuse_session()
-        sse_broadcast("status", {"msg": "cancelled — nothing was processed"})
-        return jsonify({"ok": True})
-    return jsonify({"error": f"nothing to cancel (status={session.status})"}), 409
+    with _xfer:
+        if session.status in ("finalizing", "loading"):
+            session.abort_event.set()
+            msg = "cancelling — stopping processing…"
+        elif session.status == "live":
+            # end the capture and discard everything (no final pass)
+            _reuse_session()
+            msg = "cancelled — nothing was processed"
+        else:
+            return jsonify({"error": f"nothing to cancel (status={session.status})"}), 409
+    sse_broadcast("status", {"msg": msg})
+    return jsonify({"ok": True})
 
 
 # ---------------------------------------------------------------- upload
 
 def extract_audio(src_path: str) -> str:
     """Extract mono 16kHz WAV from any audio/video container via ffmpeg."""
+    if shutil.which("ffmpeg") is None:
+        # stock Windows has no ffmpeg — say so instead of a cryptic WinError 2
+        raise RuntimeError(
+            "ffmpeg not found on PATH — install it to upload audio/video "
+            "(Windows: `winget install ffmpeg`, macOS: `brew install ffmpeg`, "
+            "Linux: `apt install ffmpeg`) and restart the server")
     fd, out = tempfile.mkstemp(suffix=".wav", prefix="ma_upload_")
     os.close(fd)
     cmd = ["ffmpeg", "-y", "-i", src_path, "-vn", "-ac", "1", "-ar", str(SR),
@@ -2362,8 +2534,10 @@ if __name__ == "__main__":
     ap.add_argument("--file", help="run pipeline on a local audio file instead of streaming")
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--https-port", type=int, default=None,
-                    help="also serve HTTPS on this port (self-signed cert; needed for "
-                         "browser mic capture from other devices)")
+                    help="also serve HTTPS on this port (off by default — plain HTTP does "
+                         "everything, mic included on localhost; HTTPS is needed for browser "
+                         "mic capture from OTHER devices. Cert: mkcert > openssl > built-in "
+                         "pure-Python self-signed; HTTPS failure degrades to HTTP-only)")
     ap.add_argument("--no-live", action="store_true",
                     help="skip live subtitles entirely; only run the final pass at end")
     ap.add_argument("--no-incremental", action="store_true",
@@ -2551,66 +2725,37 @@ if __name__ == "__main__":
         # run_file loads whichever models LIVE_MODE needs; UI watches progress via SSE
         threading.Thread(target=lambda: (run_file(args.file)), daemon=True).start()
 
-    ssl_ctx = None
-    if args.https_port:
-        import shutil as _sh
-        cert_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "certs")
-        os.makedirs(cert_dir, exist_ok=True)
-        crt, key = os.path.join(cert_dir, "cert.pem"), os.path.join(cert_dir, "key.pem")
-        if not (os.path.exists(crt) and os.path.exists(key)):
-            host_ip = _lan_ip()
-            names = [host_ip, "localhost", "127.0.0.1"]
-            # prefer mkcert: signed by a local CA clients can trust (no scary warnings)
-            mkcert_bin = _sh.which("mkcert") or os.path.expanduser("~/.local/bin/mkcert")
-            used_mkcert = False
-            if os.path.exists(mkcert_bin):
-                r = subprocess.run([mkcert_bin] + names, cwd=cert_dir,
-                                   capture_output=True, text=True)
-                if r.returncode == 0:
-                    pems = [f for f in os.listdir(cert_dir)
-                            if f.endswith(".pem") and not f.endswith("-key.pem")]
-                    if pems:
-                        newest = max(pems, key=lambda f: os.path.getmtime(os.path.join(cert_dir, f)))
-                        cand_crt, cand_key = os.path.join(cert_dir, newest), \
-                                             os.path.join(cert_dir, newest[:-4] + "-key.pem")
-                        if os.path.exists(cand_key):
-                            shutil.copyfile(cand_crt, crt)
-                            shutil.copyfile(cand_key, key)
-                            used_mkcert = True
-            if not used_mkcert:
-                if not _sh.which("openssl"):
-                    raise SystemExit(
-                        "cannot create the HTTPS certificate: neither mkcert nor "
-                        "openssl found. Install one — e.g. `brew install mkcert` "
-                        "(macOS), `apt install libssl-bin`/openssl (Linux), or "
-                        "choco install openssl (Windows) — or run with plain "
-                        "--port only.")
-                try:
-                    r = subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048",
-                                        "-nodes", "-keyout", key, "-out", crt,
-                                        "-days", "3650", "-subj", "/CN=seconded",
-                                        "-addext",
-                                        f"subjectAltName=DNS:localhost,IP:{host_ip},IP:127.0.0.1"],
-                                       capture_output=True, text=True)
-                except OSError as e:
-                    raise SystemExit(f"openssl failed to run: {e}")
-                if r.returncode != 0:
-                    raise SystemExit(f"failed to generate self-signed cert: {r.stderr}")
-            log.info("generated %s (valid 10 years)", "mkcert certificate (locally-trusted CA)"
-                     if used_mkcert else "self-signed cert")
-        ssl_ctx = (crt, key)
+    # HTTPS is strictly opt-in (--https-port) and may never be fatal: every
+    # machine can run HTTP-only, where uploads, downloads and even the mic
+    # work — browsers treat http://localhost as a secure context.
+    ssl_ctx = _https_cert() if args.https_port else None
+    if args.https_port and ssl_ctx is None:
+        log.warning("HTTPS requested but no certificate could be created — "
+                    "continuing HTTP-only. Mic capture on this computer still "
+                    "works at http://localhost:%d; for the mic on other devices "
+                    "install mkcert (`winget install mkcert` on Windows / "
+                    "`brew install mkcert` on macOS) and restart.", args.port)
+    elif ssl_ctx:
         log.info("HTTPS on port %d — other devices on this network open "
                  "https://%s:%d/ (mic capture needs HTTPS); install the local CA "
                  "via http://localhost:%d/rootca to skip warnings",
                  args.https_port, _lan_ip() or "<this-ip>", args.https_port, args.port)
 
     if ssl_ctx:
-        # serve BOTH plain HTTP and HTTPS concurrently
+        # serve BOTH plain HTTP and HTTPS concurrently — HTTP comes up FIRST:
+        # an HTTPS problem must never cost the user their HTTP server
         from werkzeug.serving import make_server
         http_srv = make_server("0.0.0.0", args.port, app, threaded=True)
-        https_srv = make_server("0.0.0.0", args.https_port, app, threaded=True, ssl_context=ssl_ctx)
         threading.Thread(target=http_srv.serve_forever, daemon=True).start()
         log.info("HTTP on port %d (uploads/downloads work here too)", args.port)
-        https_srv.serve_forever()
+        try:
+            https_srv = make_server("0.0.0.0", args.https_port, app, threaded=True,
+                                    ssl_context=ssl_ctx)
+        except OSError as e:
+            log.warning("could not bind HTTPS port %d (%s) — continuing HTTP-only",
+                        args.https_port, e)
+            http_srv.serve_forever()
+        else:
+            https_srv.serve_forever()
     else:
         app.run(host="0.0.0.0", port=args.port, threaded=True)

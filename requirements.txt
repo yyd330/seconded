@@ -7,6 +7,10 @@ flask>=3.0
 # Summary backend HTTP client
 requests>=2.31
 
+# HTTPS certificate fallback (pure-Python self-signed cert when no
+# mkcert/openssl binary exists — the stock-Windows case; server._https_cert)
+cryptography>=41
+
 # ASR backends (both optional at runtime — the server degrades gracefully
 # to whichever is installed; --asr-backend qwen|faster-whisper)
 #   qwen backend (default):   Qwen3-ASR + ForcedAligner (pulls torch)

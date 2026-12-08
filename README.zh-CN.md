@@ -46,7 +46,7 @@ OpenAI 兼容 API，也可由 Seconded 自动为你拉起一个。
 - **采集：** 通过 HTTPS 使用浏览器麦克风（`getUserMedia`）；还可通过屏幕共享在浏览器内混合*麦克风 + 系统音频*（Chrome 141+）。或上传任意音频/视频文件。
 - **语音识别（可插拔）：** 默认 **Qwen3-ASR 1.7B**，在 Apple Silicon GPU（MPS）可用时自动使用，否则运行于 CPU（约 5 GB 内存，多语言，通过 ForcedAligner 提供单词级时间戳）— 不占用独立显卡。备选后端：**faster-whisper**（任意 Whisper/CT2 模型：`large-v3`、`distil-*`、量化仓库）。转写在**会议进行中增量执行**，实时字幕就是真实转写（流式通道用 Whisper 提交模型逐句定稿；回退模式约 45 秒一块），因此长会结束后只需等待剩余尾部 + 说话人分离 + 摘要，而不必重转整场录音。
 - **说话人分离：** silero 语音活动检测 + SpeechBrain ECAPA-TDNN 多语言声纹嵌入 + 自动估计说话人数量的聚类（非致命；失败时回退为单一说话人）。
-- **摘要（可插拔）：** 任何 **OpenAI 兼容本地 API**（LM Studio、llama.cpp、vLLM、Strata、Ollama 的 `/v1` 等）。以会议的主导语言撰写（20+ 种语言；见下文*语言*）。
+- **摘要（可插拔）：** 任何 **OpenAI 兼容本地 API**（LM Studio、llama.cpp、vLLM、Ollama 的 `/v1` 等）。以会议的主导语言撰写（20+ 种语言；见下文*语言*）。
 - **实时翻译（可选）：** 在实况会议中点击 **🌐 开始翻译**，每个转写完成的语音块都会被翻译到*你*选择的语言（19 种目标语言；发言语言自动检测或手动指定），使用同一个本地大模型后端 — 不经过云端。每位参会者都在自己的设备上翻译；可选的**朗读**开关用浏览器离线语音合成把译文读出来。已结束的会议也可以在会话视图中整体翻译。
 
 ## 平台与浏览器支持
@@ -59,7 +59,7 @@ OpenAI 兼容 API，也可由 Seconded 自动为你拉起一个。
 | **Android** | ✅ Chrome/Firefox（HTTPS） | ❌ — 同上：录音 + 上传 | ✅ 任意浏览器 |
 
 说明：
-- 浏览器只允许在 **HTTPS**（或 `localhost`）下使用麦克风。服务器两者都提供：HTTP `:8765`（上传/下载）和 HTTPS `:8766`（麦克风采集）。每台设备通过 `/rootca` 安装一次本地 CA，即可彻底消除证书警告。
+- 浏览器只在**安全上下文**（HTTPS 或 `localhost`）中开放麦克风，因此服务器**默认只提供纯 HTTP**：运行服务器的那台电脑直接打开 `http://localhost:8765`，麦克风也能用。要在**其他设备**上用麦克风，二选一：① 启用 HTTPS（向导中选择，或 `--https-port 8766`）— 证书自动生成（有 mkcert/openssl 就用，否则用内置的纯 Python 自签名证书，Windows 无需安装任何东西），HTTPS 出错只会自动退回纯 HTTP，绝不影响启动；② 完全不装证书 — 在客户端浏览器把 `http://<服务器IP>:8765` 加入 `chrome://flags/#unsafely-treat-insecure-origin-as-secure` 后重启浏览器（仅建议在可信局域网使用）。每台设备通过 `/rootca` 安装一次证书，即可彻底消除浏览器警告。
 - “系统音频”指采集你在 Zoom/Meet 等会议中*听到*的声音，让对话双方进入同一段录音。只有较新的 Chrome（141+）能在 Mac 上实现；Safari 和 Firefox 在任何平台都不行。
 
 ## 文件说明
@@ -115,10 +115,10 @@ systemctl --user restart seconded    # 修改代码后重启
 **macOS（launchd）：** `com.seconded.server.plist` 是对应物 — 替换 `/PATH/TO/seconded` 后复制到 `~/Library/LaunchAgents/`，再 `launchctl bootstrap gui/$HOME ~/Library/LaunchAgents/com.seconded.server.plist`（登录即启动、崩溃自动重启）。`seconded stop` 会同时卸载该 agent 并停止服务。
 
 ## 实时会议流程
-在浏览器中打开 **https://\<服务器IP\>:8766/** — Mac、手机或笔记本均可。
+在浏览器中打开 **http://\<服务器IP\>:8765/** — Mac、手机或笔记本均可（启用了 HTTPS 就用 `https://…:8766/`；**非** localhost 设备要用麦克风必须走 HTTPS）。
 
-### 每台设备一次性操作：消除“安全风险”警告（推荐）
-服务器使用本地 CA（mkcert）签发证书。安装一次后浏览器不再显示警告：
+### 每台设备一次性操作：消除“安全风险”警告（仅限启用了 HTTPS 时）
+服务器自动生成证书：装了 mkcert 时由其本地 CA 签发，否则为自签名。`/rootca` 会提供需要安装的那一张；安装一次后浏览器不再显示警告：
 1. 在同一浏览器打开 `https://<ip>:8766/rootca` — 下载 `seconded-rootCA.pem`。
 2. 添加到受信任的证书存储：
    - **macOS：** 双击 → 钥匙串访问 → *信任* → *始终信任*。
@@ -187,7 +187,7 @@ systemctl --user restart seconded    # 修改代码后重启
 | `--no-live` | 无实时字幕、无增量转写；仅在结束时执行最终转写 | 会议期间节省全部 CPU |
 | `--file X.wav` | 对本地文件运行管线后退出 | 测试 |
 | `--port N` | HTTP 端口 | 默认：`8765` |
-| `--https-port N` | 同时在 N 端口提供 HTTPS（其他设备用麦克风必须走 HTTPS） | 例如 `8766`；日志会打印局域网 URL |
+| `--https-port N` | 同时在 N 端口提供 HTTPS（**默认关闭**；仅其他设备用麦克风时必须）— 证书自动生成，HTTPS 失败自动退回纯 HTTP | 例如 `8766`；日志会打印局域网 URL |
 | `--asr-backend qwen\|faster-whisper` | 选择 ASR 后端 | 默认：`qwen` |
 | `--asr-model ID` | 所选后端的 HF 仓库 id 或本地目录 | 例如 `deepdml/faster-whisper-large-v3-turbo-ct2` |
 | `--asr-aligner ID\|none` | qwen 后端：用于单词时间戳的强制对齐器 | `none` = 无单词时间戳 |
@@ -223,7 +223,7 @@ python server.py --asr-backend faster-whisper --asr-model large-v3 \
 python server.py --asr-backend faster-whisper \
     --asr-model deepdml/faster-whisper-large-v3-turbo-ct2
 ```
-摘要后端：将 `--summary-url` 指向**任意** OpenAI 兼容服务器 — LM Studio（`:1234`）、llama.cpp server、vLLM、Strata、Ollama（`/v1`）等。指向 LM Studio（1234 端口）时会通过 `lms` 自动加载指定模型；其他后端需保证模型已常驻（未加载时会给出清晰报错）。支持推理模型：`content` 为空时使用 `reasoning_content`。**什么都没配置也绝不跳过：**服务器会先在本地端口发现并接管已运行的 LM Studio / Ollama / llama-server；实在找不到时，首次启动会自动安装 llama.cpp + 适配硬件档位的 GGUF（一次性下载，`--llm-install off` 可关闭），并常驻一个 `llama-server` 供摘要与实时翻译使用。
+摘要后端：将 `--summary-url` 指向**任意** OpenAI 兼容服务器 — LM Studio（`:1234`）、llama.cpp server、vLLM、Ollama（`/v1`）等。指向 LM Studio（1234 端口）时会通过 `lms` 自动加载指定模型；其他后端需保证模型已常驻（未加载时会给出清晰报错）。支持推理模型：`content` 为空时使用 `reasoning_content`。**什么都没配置也绝不跳过：**服务器会先在本地端口发现并接管已运行的 LM Studio / Ollama / llama-server；实在找不到时，首次启动会自动安装 llama.cpp + 适配硬件档位的 GGUF（一次性下载，`--llm-install off` 可关闭），并常驻一个 `llama-server` 供摘要与实时翻译使用。
 
 ### 模型档位
 

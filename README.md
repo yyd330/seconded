@@ -51,11 +51,12 @@ Requires **Python 3.10–3.13** (3.12 recommended) and `ffmpeg` on PATH for
 video/audio upload. The first run creates `.venv`, installs dependencies, then a
 short wizard picks a model tier for your hardware, **finds your local LLM**
 (LM Studio / Ollama / llama-server — and if there is none, offers to bring its
-own), optionally enables HTTPS + an access token, and starts the server:
+own), asks about HTTPS + an access token (both stay off unless you say yes),
+and starts the server:
 
 ```
-  This computer : http://localhost:8765
-  Other devices : https://192.168.1.88:8766/   ← open this on a phone/laptop
+  This computer : http://localhost:8765      ← the web UI; the mic works here
+  Other devices : http://192.168.1.88:8765   ← open this on a phone/laptop
 ```
 
 The first start then downloads that tier's models from Hugging Face — one-time,
@@ -93,7 +94,8 @@ flowchart LR
 Everything below the arrows runs on your machine — the browser is the only
 client, and your own LLM the only inference backend.
 
-- **Capture:** browser mic (`getUserMedia`) over HTTPS; optionally *mic + system audio*
+- **Capture:** browser mic (`getUserMedia` — over HTTPS from other devices, or
+  plain HTTP on `localhost`); optionally *mic + system audio*
   mixed in-browser via screen share (Chrome 141+). Or upload any audio/video file.
 - **ASR (pluggable):** default **Qwen3-ASR 1.7B**, on the Apple Silicon GPU (MPS)
   when available, else CPU (~5 GB RAM; multilingual, word timestamps via
@@ -108,7 +110,7 @@ client, and your own LLM the only inference backend.
   speaker embeddings + clustering with automatic speaker-count estimation
   (non-fatal; falls back to a single speaker).
 - **Summary (pluggable):** any **OpenAI-compatible local API** (LM Studio, llama.cpp,
-  vLLM, Strata, Ollama's `/v1`, ...). Written in the dominant spoken language
+  vLLM, Ollama's `/v1`, ...). Written in the dominant spoken language
   (20+ languages; see [Languages](#languages)).
 - **Live translation (optional):** press **🌐 Start translating** during a live
   session and each finished transcript block is translated to the language *you*
@@ -121,20 +123,30 @@ client, and your own LLM the only inference backend.
 ## Platform & browser support
 | | Mic capture | System audio (meeting sound) | Upload files |
 |---|---|---|---|
-| **macOS + Chrome 141+** | ✅ HTTPS | ✅ screen share with "share tab/computer audio" | ✅ any browser |
-| **Windows + Chrome/Edge** | ✅ HTTPS | ✅ whole-screen share (tick "share audio") | ✅ any browser |
+| **macOS + Chrome 141+** | ✅ HTTPS · localhost HTTP | ✅ screen share with "share tab/computer audio" | ✅ any browser |
+| **Windows + Chrome/Edge** | ✅ HTTPS · localhost HTTP | ✅ whole-screen share (tick "share audio") | ✅ any browser |
 | **Safari / Firefox (any OS)** | ✅ HTTPS | ❌ not supported by the browser — use BlackHole workaround or upload | ✅ any browser |
 | **iPhone / iPad (Safari)** | ✅ HTTPS | ❌ — record with voice memos, then upload from the phone | ✅ any browser |
 | **Android** | ✅ Chrome/Firefox over HTTPS | ❌ — same: record + upload | ✅ any browser |
 
 Notes:
-- Browsers only allow microphone capture over **HTTPS** (or `localhost`). Start the
-  server with `--https-port 8766` and it runs both: HTTP `:8765` (uploads/downloads)
-  and HTTPS `:8766` (mic capture). Install the local CA once per device via `/rootca`
-  to remove the cert warning entirely (needs [mkcert](https://github.com/FiloSottile/mkcert)
-  on the server: `brew install mkcert && mkcert -install`, or `winget install mkcert`
-  on Windows — without it the server uses a plain self-signed cert and you just
-  accept the warning once per device).
+- Browsers only allow microphone capture in a **secure context**: HTTPS or
+  `localhost`. Seconded therefore serves **plain HTTP by default** — enough for
+  everything, the mic included, *on the machine that runs the server*
+  (`http://localhost:8765`). For the mic on **other devices**, pick one:
+  1. **HTTPS** — say yes in the wizard or pass `--https-port 8766`; the server
+     then runs HTTP `:8765` + HTTPS `:8766`. The certificate needs no Windows
+     prerequisites (mkcert or openssl if installed, otherwise a built-in
+     pure-Python self-signed cert), and HTTPS trouble can never stop the
+     server — it just continues HTTP-only. `/rootca` serves the certificate a
+     device installs once to skip the browser warning (with
+     [mkcert](https://github.com/FiloSottile/mkcert) on the server, that is a
+     shared local CA: `brew install mkcert && mkcert -install` /
+     `winget install mkcert`).
+  2. **No certificates at all** — on the client, add `http://<server-ip>:8765`
+     to `chrome://flags/#unsafely-treat-insecure-origin-as-secure` and relaunch
+     the browser; Chrome/Edge then allow the mic over plain HTTP. Trusted LANs
+     only.
 - "System audio" means capturing what you *hear* in Zoom/Meet/etc. so both sides of the
   conversation end up in one recording. Only recent Chrome can do it on Mac (141+); Safari
   and Firefox cannot, on any platform.
@@ -176,8 +188,9 @@ systemctl --user status seconded     # check
 journalctl --user -u seconded -f     # logs
 systemctl --user restart seconded    # after code changes
 ```
-Headless boxes: make sure `ffmpeg` (and `openssl` unless you use mkcert) are on
-the default PATH (`/usr/local/bin:/usr/bin:/bin`).
+Headless boxes: make sure `ffmpeg` is on the default PATH
+(`/usr/local/bin:/usr/bin:/bin`) — HTTPS needs no binary at all (built-in
+self-signed fallback; mkcert/openssl only buy a trusted CA).
 Enable linger (`loginctl enable-linger $USER`) so it starts at boot and auto-restarts on crash.
 
 **macOS (launchd):** `com.seconded.server.plist` is the launchd counterpart — replace
@@ -191,12 +204,16 @@ your `llama-server` so the LLM comes up too, or use LM Studio/Ollama's own
 "start at login".
 
 ## Live meeting workflow
-Open **https://\<server-ip\>:8766/** in a browser — Mac, phone, or laptop.
+Open **http://\<server-ip\>:8765/** in a browser — Mac, phone, or laptop (or
+the `https://…:8766/` URL if you enabled HTTPS; the mic on a *non*-localhost
+device needs it — see [Platform & browsers](#platform--browser-support)).
 
 ### One-time per device: stop the "security risk" warning (recommended)
-The server signs its certificate with a local CA (mkcert). Install it once and the browser
-shows no warning afterwards:
-1. Open `https://<ip>:8766/rootca` in the same browser — downloads `seconded-rootCA.pem`.
+If you enabled HTTPS: open `https://<ip>:8766/rootca` in the same browser — it
+downloads the certificate this server signs with (the mkcert local CA when
+installed, else the server's own self-signed certificate). Add it to your
+trusted store once and the browser shows no warning afterwards:
+1. Download it from `https://<ip>:8766/rootca`.
 2. Add it to your trusted store:
    - **macOS:** double-click → Keychain Access → *Trust* → *Always Trust*.
    - **Windows:** Certificates → *Trusted Root Certification Authorities* → Import.
@@ -296,7 +313,7 @@ re-transcription.
 | `--no-live` | no live subtitles and no incremental work; only the final pass at end | saves all CPU during the meeting |
 | `--file X.wav` | run the pipeline on a local file and exit | testing |
 | `--port N` | HTTP port | default: `8765` |
-| `--https-port N` | also serve HTTPS on N (mic capture on other devices needs it) | e.g. `8766`; logs the LAN URL |
+| `--https-port N` | also serve HTTPS on N — **off by default**; only mic capture on *other* devices needs it (cert auto-created; HTTPS failure degrades to HTTP-only) | e.g. `8766`; logs the LAN URL |
 | `--asr-backend qwen\|faster-whisper` | choose the ASR backend | default: `qwen` |
 | `--asr-model ID` | HF repo id or local dir for the chosen backend | e.g. `deepdml/faster-whisper-large-v3-turbo-ct2` |
 | `--asr-aligner ID\|none` | qwen backend: forced aligner for word timestamps | `none` = no word timestamps |
@@ -345,7 +362,7 @@ python server.py --asr-backend faster-whisper \
     --asr-model deepdml/faster-whisper-large-v3-turbo-ct2
 ```
 Summary backends: point `--summary-url` at **any** OpenAI-compatible server —
-LM Studio (`:1234`), llama.cpp server, vLLM, Strata, Ollama (`/v1`), etc. When
+LM Studio (`:1234`), llama.cpp server, vLLM, Ollama (`/v1`), etc. When
 pointed at LM Studio (port 1234) the pinned model is auto-loaded via `lms`;
 other backends must already have the model resident (a clear error is raised
 if not). **And with nothing configured at all, nothing gets skipped:** the
@@ -567,9 +584,10 @@ faster-whisper handles long audio natively (VAD-filtered, no splitting).
 ## Security
 
 > [!IMPORTANT]
-> Seconded runs **without authentication by default** — on your own trusted LAN
-> that's the point: open the page and record. If others can reach your network,
-> enable a shared access token before exposing it.
+> Seconded runs **without authentication** on **plain HTTP** by default — on your
+> own trusted LAN that's the point: open the page and record. If others can reach
+> your network, enable a shared access token before exposing it (plain HTTP is
+> unencrypted on the wire: for hostile networks prefer `--https-port` or a tunnel).
 
 ```bash
 python server.py --auth-token "$(openssl rand -hex 16)"   # or: export SECONDED_TOKEN=***

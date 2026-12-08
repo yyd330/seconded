@@ -459,9 +459,14 @@ def launch_llama_server(model_path: str, port: int = 8081,
     log_dir = os.path.expanduser("~/.cache/seconded")
     os.makedirs(log_dir, exist_ok=True)
     logf = open(os.path.join(log_dir, f"llama-server-{port}.log"), "ab", buffering=0)
-    proc = subprocess.Popen(llama_server_cmd(path, port, model_name,
-                                             binary=binary),
-                            stdout=logf, stderr=logf)
+    try:
+        proc = subprocess.Popen(llama_server_cmd(path, port, model_name,
+                                                 binary=binary),
+                                stdout=logf, stderr=logf)
+    finally:
+        # the child inherited its own handle; the parent must not keep the
+        # file open — that locks it for its whole lifetime on Windows
+        logf.close()
     atexit.register(lambda: proc.poll() is None and proc.terminate())
     deadline = time.time() + ready_timeout
     url = f"http://127.0.0.1:{port}/v1/chat/completions"

@@ -201,6 +201,85 @@ def test_finalizing_session_is_locked_down():
     print("  OK")
 
 
+def test_lock_and_events_survive_reuse():
+    """_reuse_session() re-inits the session in place; background threads may
+    still hold references, so lock + abort/worker events are reused and
+    cleared — never swapped underneath a running worker."""
+    print("Testing session object identity across reuse...")
+    server._reuse_session()
+    lk, ab, wd = server.session.lock, server.session.abort_event, server.session.worker_done
+    assert wd.is_set()
+    ab.set()
+    server._reuse_session()
+    assert server.session.lock is lk, "lock was replaced"
+    assert server.session.abort_event is ab, "abort_event was replaced"
+    assert not server.session.abort_event.is_set(), "abort_event must be cleared, not replaced"
+    assert server.session.worker_done is wd and wd.is_set()
+    print("  OK")
+
+
+def test_write_json_concurrent_writers():
+    """A fixed ".tmp" name let two writers of the same meta.json corrupt each
+    other; unique temps + rename must survive concurrency."""
+    print("Testing _write_json concurrent writers...")
+    d = tempfile.mkdtemp()
+    path = os.path.join(d, "meta.json")
+    errs = []
+
+    def w(i):
+        try:
+            for _ in range(30):
+                server._write_json(path, {"i": i, "pad": "x" * (i * 37)})
+        except Exception as e:
+            errs.append(e)
+
+    ths = [threading.Thread(target=w, args=(i,)) for i in range(8)]
+    for t in ths:
+        t.start()
+    for t in ths:
+        t.join()
+    assert not errs, f"writer raised: {errs[0]!r}"
+    with open(path) as f:
+        obj = json.load(f)
+    assert set(obj) == {"i", "pad"}, obj
+    left = [f for f in os.listdir(d) if f.endswith(".tmp")]
+    assert not left, f"temp files left behind: {left}"
+    print("  OK")
+
+
+def test_https_cert_never_fatal():
+    """--https-port with neither mkcert nor openssl (the stock-Windows case):
+    the fallback is the pure-Python self-signed cert (cryptography) or a
+    graceful None → HTTP-only. It may never raise — the old SystemExit meant
+    the whole server refused to boot over a certificate."""
+    print("Testing HTTPS cert fallback (no external binaries)...")
+    orig_dir, orig_ip = server.CERT_DIR, server._lan_ip
+    orig_which = server.shutil.which
+    d = tempfile.mkdtemp()
+    try:
+        server.CERT_DIR = d
+        server._lan_ip = lambda: "10.9.8.7"
+        server.shutil.which = lambda name: None      # no mkcert, no openssl
+        result = server._https_cert()
+        try:
+            import cryptography  # noqa: F401
+            have_crypto = True
+        except ImportError:
+            have_crypto = False
+        if have_crypto:
+            assert isinstance(result, tuple), "expected (crt, key) with cryptography"
+            crt, key = result
+            assert os.path.exists(crt) and os.path.exists(key)
+            assert server._cert_covers(crt, "10.9.8.7"), "cert SAN must include the LAN IP"
+            assert not server._cert_covers(crt, "10.0.0.99"), "stale IP must not verify"
+        else:
+            assert result is None, "no cryptography → None (HTTP-only), never an exception"
+        assert server._https_cert() == result, "second call must reuse the existing cert"
+    finally:
+        server.CERT_DIR, server._lan_ip, server.shutil.which = orig_dir, orig_ip, orig_which
+    print("  OK")
+
+
 if __name__ == "__main__":
     tests = [
         test_summary_settings_survive_new_session,
@@ -210,6 +289,9 @@ if __name__ == "__main__":
         test_regenerate_lock_is_exclusive,
         test_stale_worker_cannot_touch_new_session,
         test_finalizing_session_is_locked_down,
+        test_lock_and_events_survive_reuse,
+        test_write_json_concurrent_writers,
+        test_https_cert_never_fatal,
     ]
     failed = 0
     for t in tests:

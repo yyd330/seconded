@@ -58,16 +58,23 @@ machine `curl -v http://localhost:8765/api/state` should return JSON.
 ## Microphone & phones
 
 **Mic button does nothing / “mic blocked”**
-Browsers only expose the microphone over **HTTPS** or `localhost`. Use the
-`https://<your-ip>:8766/` URL the launcher prints (the HTTP port can't do mic).
+Browsers only expose the microphone in a *secure context*: **HTTPS** or
+`localhost`. On the server machine `http://localhost:8765` just works. From
+other devices either use the HTTPS URL (`seconded launch --reconfigure` →
+enable HTTPS), or skip certificates entirely: on that device's browser open
+`chrome://flags/#unsafely-treat-insecure-origin-as-secure`, add
+`http://<server-ip>:8765`, relaunch the browser — the mic unlocks over plain
+HTTP (trusted LAN only).
 
 **“Your connection is not private” on the phone**
-Expected for the self-signed certificate: tap *Show advanced → visit*. To
-remove the warning forever: install [mkcert](https://github.com/FiloSottile/mkcert)
+Expected for the self-signed certificate (the server makes one itself — no
+mkcert/openssl needed): tap *Show advanced → visit* once, or open
+`https://<server>:8766/rootca` on the device and install the certificate it
+serves (profile download → trust it) to make the warning go away forever. For
+a *shared* local CA instead, install [mkcert](https://github.com/FiloSottile/mkcert)
 on the **server** machine (`brew install mkcert && mkcert -install`,
-`winget install mkcert` on Windows), restart, then open
-`https://<server>:8766/rootca` on each device and install the certificate
-(profile download → trust it).
+`winget install mkcert` on Windows) and restart — `/rootca` then serves the
+mkcert root.
 
 **Phone can't reach the server at all**
 Same Wi-Fi? Firewall allowing the port? On the server, the launcher prints the

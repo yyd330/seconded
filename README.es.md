@@ -47,7 +47,7 @@ local — cualquier API compatible con OpenAI, o una que Seconded levanta por ti
 - **Captura:** micrófono del navegador (`getUserMedia`) sobre HTTPS; opcionalmente *micrófono + audio del sistema* mezclados en el navegador mediante pantalla compartida (Chrome 141+). O sube cualquier archivo de audio/vídeo.
 - **ASR (intercambiable):** de forma predeterminada **Qwen3-ASR 1.7B**, en la GPU de Apple Silicon (MPS) cuando está disponible y si no en CPU (~5 GB de RAM, multilingüe, marcas de tiempo por palabra con ForcedAligner) — nunca compite con una GPU dedicada. Backend alternativo: **faster-whisper** (cualquier modelo Whisper/CT2: `large-v3`, `distil-*`, repositorios cuantizados). La transcripción se ejecuta **de forma incremental durante la reunión** y los subtítulos en vivo son transcripción real (el canal de streaming confirma cada enunciado con un modelo Whisper de commit; el modo de respaldo usa bloques de ~45 s), así que tras una reunión larga solo esperas la cola restante + diariización + resumen, no toda la grabación.
 - **Diariización de hablantes:** detección de actividad de voz silero + embeddings multilingües ECAPA-TDNN de SpeechBrain + agrupamiento con estimación automática del número de hablantes (no crítico; recurre a un solo hablante si falla).
-- **Resumen (intercambiable):** cualquier **API local compatible con OpenAI** (LM Studio, llama.cpp, vLLM, Strata, `/v1` de Ollama, ...). Escrito en el idioma dominante de la reunión (más de 20 idiomas; ver *Idiomas* más abajo).
+- **Resumen (intercambiable):** cualquier **API local compatible con OpenAI** (LM Studio, llama.cpp, vLLM, `/v1` de Ollama, ...). Escrito en el idioma dominante de la reunión (más de 20 idiomas; ver *Idiomas* más abajo).
 - **Traducción en directo (opcional):** pulsa **🌐 Iniciar traducción** durante una sesión en directo y cada bloque transcrito se traduce al idioma que *tú* elijas (19 idiomas; el idioma hablado se detecta solo o se fija a mano) usando el mismo LLM local — sin nube. Cada participante traduce en su propio dispositivo; el conmutador opcional **voz** lee las traducciones en alto con la síntesis de voz sin conexión del navegador. Las reuniones terminadas también pueden traducirse completas desde su vista de sesión.
 
 ## Plataformas y navegadores compatibles
@@ -60,7 +60,7 @@ local — cualquier API compatible con OpenAI, o una que Seconded levanta por ti
 | **Android** | ✅ Chrome/Firefox sobre HTTPS | ❌ — igual: grabar + subir | ✅ cualquier navegador |
 
 Notas:
-- Los navegadores solo permiten capturar el micrófono sobre **HTTPS** (o `localhost`). El servidor ofrece ambos: HTTP `:8765` (subidas/descargas) y HTTPS `:8766` (captura de micrófono). Instala la CA local una vez por dispositivo desde `/rootca` para eliminar del todo el aviso del certificado.
+- Los navegadores solo permiten capturar el micrófono en un *contexto seguro* (HTTPS o `localhost`), así que el servidor sirve **HTTP sin más por defecto**: en la máquina donde corre, `http://localhost:8765` ya tiene micrófono. Para el micrófono en **otros** dispositivos, elige: ① **HTTPS** — dilo en el asistente o pasa `--https-port 8766`; el certificado se crea solo (mkcert u openssl si existen; si no, uno autofirmado puro en Python — Windows no instala nada) y un fallo HTTPS simplemente deja el servidor en HTTP. ② **Sin certificados** — en el cliente añade `http://<ip-del-servidor>:8765` a `chrome://flags/#unsafely-treat-insecure-origin-as-secure` y relanza el navegador (solo en LANs de confianza). Instala una vez desde `/rootca` el certificado que ofrece el servidor para borrar el aviso del navegador en cada dispositivo.
 - "Audio del sistema" significa capturar lo que *oyes* en Zoom/Meet/etc. para que ambos lados de la conversación queden en una sola grabación. Solo Chrome reciente (141+) puede hacerlo en Mac; Safari y Firefox no pueden en ninguna plataforma.
 
 ## Archivos
@@ -117,10 +117,10 @@ Activa el linger (`loginctl enable-linger $USER`) para que arranque con el siste
 **macOS (launchd):** `com.seconded.server.plist` es el equivalente — sustituye `/PATH/TO/seconded`, cópialo a `~/Library/LaunchAgents/` y ejecuta `launchctl bootstrap gui/$HOME ~/Library/LaunchAgents/com.seconded.server.plist` (arranca al iniciar sesión, se relanza tras un fallo). `seconded stop` desmonta el agente y detiene el servidor en un paso.
 
 ## Flujo de una reunión en vivo
-Abre **https://\<ip-del-servidor\>:8766/** en un navegador — Mac, teléfono o portátil.
+Abre **http://\<ip-del-servidor\>:8765/** en un navegador — Mac, teléfono o portátil (o la URL `https://…:8766/` si activaste HTTPS; el micrófono en un dispositivo que no sea *localhost* lo necesita).
 
-### Una vez por dispositivo: elimina el aviso de "riesgo de seguridad" (recomendado)
-El servidor firma su certificado con una CA local (mkcert). Instálala una vez y el navegador ya no mostrará avisos:
+### Una vez por dispositivo: elimina el aviso de "riesgo de seguridad" (solo con HTTPS activado)
+El servidor crea su certificado solo: con mkcert instalado lo firma una CA local; si no, es autofirmado. `/rootca` sirve el que toca instalar; instálalo una vez y el navegador ya no mostrará avisos:
 1. Abre `https://<ip>:8766/rootca` en el mismo navegador — descarga `seconded-rootCA.pem`.
 2. Añádela a tu almacén de confianza:
    - **macOS:** doble clic → Acceso a llaveros → *Confiar* → *Confiar siempre*.
@@ -189,7 +189,7 @@ Pulsa **↻ Regenerar resumen** en cualquier sesión terminada (actual o del his
 | `--no-live` | sin subtítulos en vivo ni trabajo incremental; solo el pase final al terminar | ahorra toda la CPU durante la reunión |
 | `--file X.wav` | ejecuta el pipeline sobre un archivo local y sale | pruebas |
 | `--port N` | puerto HTTP | predeterminado: `8765` |
-| `--https-port N` | sirve también HTTPS en N (lo necesitan los micrófonos de otros dispositivos) | p. ej. `8766`; registra la URL LAN |
+| `--https-port N` | sirve también HTTPS en N — **apagado por defecto**; solo lo piden los micrófonos de *otros* dispositivos (certificado automático; un fallo HTTPS sigue en HTTP) | p. ej. `8766`; registra la URL LAN |
 | `--asr-backend qwen\|faster-whisper` | elige el backend ASR | predeterminado: `qwen` |
 | `--asr-model ID` | id de repo HF o directorio local para el backend elegido | p. ej. `deepdml/faster-whisper-large-v3-turbo-ct2` |
 | `--asr-aligner ID\|none` | backend qwen: alineador forzado para marcas de tiempo por palabra | `none` = sin marcas por palabra |
@@ -225,7 +225,7 @@ python server.py --asr-backend faster-whisper --asr-model large-v3 \
 python server.py --asr-backend faster-whisper \
     --asr-model deepdml/faster-whisper-large-v3-turbo-ct2
 ```
-Backends de resumen: apunta `--summary-url` a **cualquier** servidor compatible con OpenAI — LM Studio (`:1234`), llama.cpp server, vLLM, Strata, Ollama (`/v1`), etc. Cuando apunta a LM Studio (puerto 1234) el modelo fijado se carga automáticamente con `lms`; los demás backends deben tener el modelo ya residente (se lanza un error claro si no). Los modelos de razonamiento están soportados: se usa `reasoning_content` cuando `content` viene vacío. **Y sin nada configurado no se omite nada:** el servidor descubre y adopta cualquier LM Studio / Ollama / llama-server local en ejecución; si no encuentra nada, la primera vez instala llama.cpp + el GGUF del nivel de hardware (descarga única; `--llm-install off` lo desactiva) y mantiene un `llama-server` residente para el resumen y la traducción en vivo.
+Backends de resumen: apunta `--summary-url` a **cualquier** servidor compatible con OpenAI — LM Studio (`:1234`), llama.cpp server, vLLM, Ollama (`/v1`), etc. Cuando apunta a LM Studio (puerto 1234) el modelo fijado se carga automáticamente con `lms`; los demás backends deben tener el modelo ya residente (se lanza un error claro si no). Los modelos de razonamiento están soportados: se usa `reasoning_content` cuando `content` viene vacío. **Y sin nada configurado no se omite nada:** el servidor descubre y adopta cualquier LM Studio / Ollama / llama-server local en ejecución; si no encuentra nada, la primera vez instala llama.cpp + el GGUF del nivel de hardware (descarga única; `--llm-install off` lo desactiva) y mantiene un `llama-server` residente para el resumen y la traducción en vivo.
 
 ### Niveles de modelos
 

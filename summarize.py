@@ -52,12 +52,17 @@ LMSTUDIO_TIMEOUT = int(os.environ.get("SUMMARY_TIMEOUT") or os.environ.get(
 def configure(url: str = None, model: str = None, timeout: int = None):
     """Override backend URL/model at runtime (used by server CLI flags)."""
     global LMSTUDIO_URL, MODEL, LMSTUDIO_TIMEOUT
-    if url:
+    if url is not None:
         LMSTUDIO_URL = url
     if model:
         MODEL = model
     if timeout:
         LMSTUDIO_TIMEOUT = int(timeout)
+
+
+def _require_endpoint():
+    if not LMSTUDIO_URL:
+        raise RuntimeError("Summary backend unavailable: configure --summary-url.")
 
 
 def _models_url() -> str:
@@ -93,6 +98,7 @@ def ensure_model_loaded():
     Non-LM-Studio backends (llama.cpp, vLLM, ...) may still be
     auto-loading the model, so poll briefly before giving up.
     """
+    _require_endpoint()
     if _model_resident():
         return True
     if _is_lm_studio():
@@ -126,6 +132,7 @@ def _post_chat(payload: dict, timeout: int) -> dict:
     Local backends answer 503 while a model is being (re)loaded or another
     request holds the GPU; a short backoff usually rides that out.
     """
+    _require_endpoint()
     last_err = None
     for attempt in range(1, _RETRY_ATTEMPTS + 1):
         try:

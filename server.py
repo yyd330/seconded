@@ -2737,6 +2737,17 @@ def _lan_ip() -> str:
 _LLM_PROC = None       # managed llama-server, when we start one
 
 
+def _configure_llm_slots(args):
+    summary_url = (args.summary_url or os.environ.get("SUMMARY_API_URL")
+                   or os.environ.get("LM_STUDIO_URL"))
+    llm_url = args.llm_url or os.environ.get("SECONDED_LLM_URL")
+    if args.llm_install == "off":
+        summary_url = summary_url or ""
+        llm_url = llm_url or ""
+    _summarize_mod.configure(url=summary_url, model=args.summary_model)
+    _translate_mod.configure_llm(url=llm_url, model=args.llm_model)
+
+
 def _llm_configured(args) -> bool:
     """True when an LLM endpoint was explicitly provided (flag or env,
     including the legacy LM_STUDIO_* aliases) — auto-setup stands down."""
@@ -2940,7 +2951,7 @@ if __name__ == "__main__":
     TTS_BACKEND = args.tts_backend    # noqa: PLW0603
     TTS_MODEL = args.tts_model        # noqa: PLW0603
     TTS_URL = args.tts_url            # noqa: PLW0603
-    _translate_mod.configure_llm(url=args.llm_url, model=args.llm_model)
+    _configure_llm_slots(args)
     if args.llm_launch:
         # bring the resident GGUF server up in the background so the UI is
         # reachable while llama.cpp loads the weights
@@ -2984,7 +2995,6 @@ if __name__ == "__main__":
 
     engine.configure(backend=args.asr_backend, model=args.asr_model,
                      aligner=args.asr_aligner, device=args.asr_device)
-    _summarize_mod.configure(url=args.summary_url, model=args.summary_model)
     _apply_tier(args)
     LLM_INSTALL = args.llm_install              # noqa: PLW0603
     if (LLM_INSTALL != "off" and not _llm_configured(args)
@@ -2995,7 +3005,8 @@ if __name__ == "__main__":
                  ACTIVE_TIER if ACTIVE_TIER in tiers.TIER_ORDER else
                  "hardware-suggested tier's")
         _bring_up_local_llm(args.llm_port)
-    elif LLM_INSTALL == "off" and not _llm_configured(args):
+    elif (LLM_INSTALL == "off" and not args.llm_launch
+          and not _translate_mod.is_available()):
         llm_setup.mark_off()
         log.warning("llm slot: auto-install disabled (--llm-install off) and "
                     "no endpoint configured — summaries/translation refuse "
@@ -3006,9 +3017,11 @@ if __name__ == "__main__":
              f" (committed text: {LIVE_COMMIT_MODEL})"
              if _lane in ("hybrid", "whisper-live") else
              "" if _lane != "off" else " (off — classic block subtitles)")
-    log.info("Summary: %s @ %s", _summarize_mod.MODEL, _summarize_mod.LMSTUDIO_URL)
+    log.info("Summary: %s", f"{_summarize_mod.MODEL} @ {_summarize_mod.LMSTUDIO_URL}"
+             if _summarize_mod.LMSTUDIO_URL else "unavailable")
     log.info("Translation slot: %s", " @ ".join(
-        reversed(_translate_mod.chat_endpoint())))
+        reversed(_translate_mod.chat_endpoint()))
+        if _translate_mod.is_available() else "unavailable")
     if TTS_BACKEND not in ("", "off", "none"):
         # warm the dubbing voice in the background: the auto model may need
         # a one-time download, and server startup must not wait for it

@@ -126,7 +126,7 @@ LLM_MODEL = os.environ.get("SECONDED_LLM_MODEL") or None
 
 def configure_llm(url: str = None, model: str = None):
     global LLM_URL, LLM_MODEL
-    if url:
+    if url is not None:
         LLM_URL = url
     if model:
         LLM_MODEL = model
@@ -135,6 +135,16 @@ def configure_llm(url: str = None, model: str = None):
 def chat_endpoint():
     """(url, model) the translation slot actually talks to."""
     return (LLM_URL or _s.LMSTUDIO_URL, LLM_MODEL or _s.MODEL)
+
+
+LLM_UNAVAILABLE = "Translation backend unavailable: configure --llm-url or --summary-url."
+
+
+def _require_chat_endpoint():
+    url, model = chat_endpoint()
+    if not url:
+        raise RuntimeError(LLM_UNAVAILABLE)
+    return url, model
 
 
 def is_available() -> bool:
@@ -150,6 +160,8 @@ def probe(timeout: float = 2.0):
 
     Returns None when the backend answers, else an error string."""
     url, _ = chat_endpoint()
+    if not url:
+        return LLM_UNAVAILABLE
     base = url.rstrip("/")
     if base.endswith("/chat/completions"):
         base = base[: -len("/chat/completions")]
@@ -199,6 +211,7 @@ def translate(text: str, source: str = "auto", target: str = "en",
     text = (text or "").strip()
     if not text or target not in TARGET_LANGUAGES:
         return ""
+    _require_chat_endpoint()
     if not _sem.acquire(blocking=False):
         # never let live translation pile requests onto a busy local backend
         return None
@@ -244,7 +257,7 @@ class _ReasoningParamRejected(Exception):
 def _post(payload: dict) -> dict:
     """One chat completion on the translation slot; maps a 400 naming
     'reasoning' to a retry signal."""
-    url, _model = chat_endpoint()
+    url, _model = _require_chat_endpoint()
     try:
         r = requests.post(url, json=payload, timeout=TRANSLATE_TIMEOUT)
     except requests.exceptions.RequestException as e:
@@ -267,7 +280,7 @@ def chat_stream(messages, on_token, max_tokens: int = None,
 
     Raises RuntimeError on transport/HTTP errors (caller decides retries).
     """
-    url, model = chat_endpoint()
+    url, model = _require_chat_endpoint()
     base = {"model": model, "messages": messages, "stream": True,
             "max_tokens": max_tokens or TRANSLATE_MAX_TOKENS,
             "temperature": temperature}

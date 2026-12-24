@@ -330,7 +330,7 @@ re-transcription.
 | `--tts-model DIR` / `--tts-url URL` | sherpa TTS model dir / OpenAI-compatible speech endpoint | per chosen backend |
 | `--llm-url URL` + `--llm-model NAME` | translation slot on its own OpenAI-compatible server | defaults to the summary backend |
 | `--llm-launch GGUF [--llm-port N]` | start a resident llama-server for the translation slot | needs the `llama-server` binary |
-| `--llm-install auto\|off` | never-skip LLM slot: with nothing configured **and** nothing found on the local ports, adopt a local server, else auto-install llama.cpp + the tier's GGUF and run it (see [Model tiers](#model-tiers)) | default: `auto`; `off` = require your own endpoint |
+| `--llm-install auto\|off` | never-skip LLM slot: with nothing configured **and** nothing found on the local ports, adopt a local server, else auto-install llama.cpp + the tier's GGUF and run it (see [Model tiers](#model-tiers)) | default: `auto`; `off` = require an explicit endpoint; no implicit fallback |
 | `--auth-token TOKEN` | require this token on every request (see [Security](#security)) | unset = no auth (default) |
 | `--diar-backend ecapa\|resemblyzer` | speaker-embedding backend | default: `ecapa` (multilingual; resemblyzer needs a manual git install) |
 
@@ -612,7 +612,9 @@ faster-whisper handles long audio natively (VAD-filtered, no splitting).
   Single-speaker meetings are trivially correct.
 - The summarizer talks to the backend at `SUMMARY_API_URL` (see [Choosing models](#choosing-models--examples));
   with nothing configured it is auto-brought-up (local server adopted, else llama.cpp +
-  tier GGUF installed once) unless `--llm-install off`.
+  tier GGUF installed once) unless `--llm-install off`. With installation disabled,
+  summaries require an explicitly configured summary endpoint, and translation
+  requires that endpoint or its own `--llm-url`. Neither uses an implicit endpoint.
 - Models are cached in `~/.cache/huggingface/` after first download; auto-installed
   LLM pieces land in `~/.cache/seconded/models/llm/` (GGUF) and
   `~/.cache/seconded/llama/` (runtime) — delete either to reset. If first-run

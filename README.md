@@ -604,6 +604,8 @@ longer input at low-energy boundaries and merges word timestamps back to global 
 faster-whisper handles long audio natively (VAD-filtered, no splitting).
 
 ## Notes & known limits
+- If word timestamps cover only part of a block, the final transcript keeps
+  the full text with one time range for that block. Other blocks keep their timing.
 - Live subtitles are real transcription, never a mock preview: on the block
   lane each block is transcribed once and reused by the final pass; on the
   streaming lane they are committed by the live commit model (a real Whisper —

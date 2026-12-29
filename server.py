@@ -944,6 +944,32 @@ def final_pass():
                                         "(try /reset, then start over)"})
 
 
+def _block_segments(block, block_end):
+    """Keep word timing only when it accounts for the whole ASR block."""
+    segs = []
+    try:
+        for it in block["items"]:
+            start = getattr(it, "start_time", None)
+            end = getattr(it, "end_time", None)
+            txt = str(getattr(it, "text", "")).strip()
+            if start is None and isinstance(it, (tuple, list)) and len(it) >= 3:
+                start, end, txt = it[0], it[1], str(it[2]).strip()
+            if start is None or end is None:
+                continue
+            segs.append(SpeakerSegment(float(start), float(end), txt))
+    except Exception:
+        log.exception("aligner timestamp parse failed; using full block text")
+        segs = []
+
+    # Word and character timestamps need not contain inter-word spaces.
+    # Compare content in order: a repeated word can mask an omitted one.
+    text = block["text"]
+    aligned = "".join(s.text for s in segs)
+    if text and "".join(aligned.split()) != "".join(text.split()):
+        return [SpeakerSegment(block["start"], block_end, text)]
+    return segs
+
+
 def _final_pass_body():
     t0 = time.time()
     timings = {}   # stage -> seconds, recorded into meta.json for the reports
@@ -1012,26 +1038,11 @@ def _final_pass_body():
     log.info("final transcript: %d chars in %.1fs (%d incremental blocks)",
              len(text), time.time() - t0, len(blocks))
 
-    # build segments from aligner timestamps (word/char level -> merge to ~sentence lines)
+    # An incomplete alignment in one block must not discard another's timing.
     segs = []
-    try:
-        items = list(timestamps) if timestamps is not None else []
-        for it in items:
-            start = getattr(it, "start_time", None)
-            end = getattr(it, "end_time", None)
-            txt = str(getattr(it, "text", "")).strip()
-            if start is None and isinstance(it, (tuple, list)) and len(it) >= 3:
-                # fallback to tuple form
-                start, end, txt = it[0], it[1], str(it[2]).strip()
-            if start is None or end is None:
-                continue
-            segs.append(SpeakerSegment(float(start), float(end), txt))
-    except Exception:
-        log.exception("aligner timestamp parse failed; falling back to single segment")
-        segs = []
-    if not segs or sum(len(s.text) for s in segs) < len(text) // 2:
-        # fallback: one big segment (no timestamps usable)
-        segs = [SpeakerSegment(0.0, len(audio) / SR, text)]
+    for i, block in enumerate(blocks):
+        end = blocks[i + 1]["start"] if i + 1 < len(blocks) else len(audio) / SR
+        segs.extend(_block_segments(block, end))
 
     # merge tiny fragments into readable lines (~<=140 chars or ~8s)
     merged = []

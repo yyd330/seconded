@@ -11,6 +11,8 @@ import sys
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -163,6 +165,50 @@ def test_stale_worker_cannot_touch_new_session():
     print("  OK")
 
 
+def test_final_pass_preserves_blocks_with_missing_or_partial_timestamps():
+    """Only the incomplete blocks should lose word timing, never words."""
+    session = server.Session()
+    session.load_audio(server.np.zeros(32 * server.SR))
+    session.blocks_done = 20 * server.SR
+    session.transcript_blocks = [
+        {"start": 0, "lang": "en", "text": "Hi", "items": []},
+        {"start": 10, "lang": "en", "text": "We should meet on Friday",
+         "items": [(11, 12, "We"), (12, 13, "should"), (13, 14, "meet")]},
+    ]
+    engine = Mock(model=object(), description="test")
+    engine.transcribe_with_timestamps.return_value = ("en", "Keep timing", [
+        SimpleNamespace(start_time=1, end_time=2, text="Keep"),
+        SimpleNamespace(start_time=10, end_time=11, text="timing"),
+    ])
+    summarize = Mock(return_value="Test summary")
+    final = []
+    finished = threading.Event()
+
+    def broadcast(event, data):
+        if event == "final":
+            final.extend(data["segments"])
+        if session.status in ("done", "error"):
+            finished.set()
+
+    with tempfile.TemporaryDirectory() as root, patch.multiple(
+            server, session=session, engine=engine, OUTPUT_ROOT=root,
+            diarize=Mock(return_value=[]), summarize=summarize, sse_broadcast=broadcast):
+        server._final_pass_body()
+        assert finished.wait(5) and session.status == "done"
+        assert [(s["start"], s["end"], s["text"]) for s in final] == [
+            (0, 10, "Hi"), (10, 20, "We should meet on Friday"),
+            (21, 22, "Keep"), (30, 31, "timing"),
+        ]
+        with open(os.path.join(session.meeting_dir, "meta.json")) as f:
+            assert json.load(f)["segments"] == final
+        with open(os.path.join(session.meeting_dir, "transcript.txt")) as f:
+            transcript = f.read().strip()
+        assert "We should meet on Friday" in transcript
+        assert summarize.call_args.args[0] == transcript
+        with open(os.path.join(session.meeting_dir, "transcript.vtt")) as f:
+            assert "We should meet on Friday" in f.read()
+
+
 def test_finalizing_session_is_locked_down():
     """While a final pass is running, /start must not clobber the shared
     session; a history regeneration failure must not mark a healthy session
@@ -288,6 +334,7 @@ if __name__ == "__main__":
         test_ingest_rejects_odd_body,
         test_regenerate_lock_is_exclusive,
         test_stale_worker_cannot_touch_new_session,
+        test_final_pass_preserves_blocks_with_missing_or_partial_timestamps,
         test_finalizing_session_is_locked_down,
         test_lock_and_events_survive_reuse,
         test_write_json_concurrent_writers,
